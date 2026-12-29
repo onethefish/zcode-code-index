@@ -1,0 +1,17 @@
+#!/bin/sh
+# SessionStart: one short pointer to the code-index tools, so symbol questions load the
+# index instead of starting from grep. The Node server reports the real index state when
+# Node is available; otherwise a static hint is emitted. Every failure path exits 0 silently.
+root=${CLAUDE_PLUGIN_ROOT:-${ZCODE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd)}}
+case "$root" in
+  *\\*) command -v cygpath >/dev/null 2>&1 && root=$(cygpath -u "$root") ;;
+esac
+server="$root/mcp-server.mjs"
+[ -r "$server" ] || exit 0
+
+if command -v node >/dev/null 2>&1; then
+  node "$server" hook session-start 2>/dev/null && exit 0
+fi
+
+printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"[code-index] Workspace code index tools are available: search_symbol, get_file_structure, get_symbol_at, find_references, analyze_calls, search_file. Prefer them over grep or broad Explore sweeps for where a symbol is declared, what a file declares, or who calls/uses what. Results carry an index block; call index_status if they look incomplete."}}'
+exit 0

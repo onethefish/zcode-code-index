@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" advise-session || \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" advise-session",
+            "timeoutMs": 5000,
+            "onError": "allow"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" advise-prompt || \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" advise-prompt",
+            "timeoutMs": 5000,
+            "onError": "allow"
+          }
+        ]
+      }
+    ]
+  }
+}

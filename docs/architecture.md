@@ -1,0 +1,117 @@
+# 架构
+
+## 目标
+
+让 ZCode 自身具备“符号定义 / 引用 / 调用关系”的查询能力，不依赖 IDEA。参照 IntelliJ 文件索引的核心思路，但运行在 ZCode 插件运行时的边界内：
+
+- MCP 进程按会话隔离、会话结束即被终止 → 索引必须落盘、可跨进程续跑。
+- 多个会话可能同时打开同一工作区 → 单写者（文件锁）+ 多读者（WAL）。
+- hook 进程里没有 Node 兜底 → hook 用 POSIX sh，Node 可用时才执行逻辑。
+
+## 分层与依赖方向
+
+```
+plugin/            静态清单与提示层（manifest、.mcp.json、hooks.json、skill）
+src/mcp            入口：MCP server（7 个工具）、hook 子命令、日志
+   │ 依赖
+src/query          定位符号、解析引用、引用查找、调用树（只读）
+src/index          流水线：文件集扫描 → stamp 差分 → worker 索引 → SQLite
+   │ 依赖
+src/extract        tree-sitter 运行时与各语言提取器（纯函数：tree + source → FileIndexData）
+src/util           路径、日志
+```
+
+依赖只向下；`query` 不写库，`extract` 不知道存储。
+
+## 状态所有者
+
+| 状态 | 所有者 | 说明 |
+| --- | --- | --- |
+| 可索引文件集 | `IndexPipeline.scan`（内存，每次扫描重建） | 来自 `git ls-files`，无 git 时目录遍历；只含支持语言的文件，排除二进制与超大文件 |
+| 每文件 stamp（size / mtime / hash / status） | `IndexStore.files`（SQLite，持久） | 唯一事实来源；扫描与优先级检查都以它为准 |
+| 符号 / 引用 / 类型引用 / import | `IndexStore`（SQLite，持久） | 以文件为单位整体替换（`replaceFileData`） |
+| 行计数器 | `IndexPipeline.counters`（内存） | 由写路径的 delta 维护，打开时从库加载；`status()` 只读内存 |
+| 进度 / 状态 | `IndexPipeline.indexing`（内存） | `status()` 产出 `scanning / indexing / ready / error` |
+| 写权 | `<dataDir>/projects/<key>/index.lock` 文件 | 持锁者写库；15 分钟无心跳视为过期 |
+
+## 事件顺序
+
+```
+open()
+  ├─ 校验 index_version，不符则 clear()
+  ├─ 上一进程失败的文件重置为 pending（每进程一次）
+  └─ scheduleScan()                         ── 后台立即开始预热
+
+tool call
+  └─ ensureFresh()
+       ├─ 扫描到期 → scheduleScan()；已有扫描在跑 → 等它结束
+       ├─ pending ≤ 2000 → waitUntilComplete（查询前补齐）
+       └─ 返回 status（partial / stale 由调用方带给模型）
+
+scan (doScan)
+  ├─ 列文件 + stat
+  ├─ 与 stamps 比较 → dirty（新增或 size/mtime/lang 变化）、removed
+  ├─ 一个事务：删 removed（级联）、upsert dirty 为 pending
+  └─ scheduleIndexing()
+
+indexing (runIndexing)
+  ├─ 取锁（非本进程且持有者存活 → 退出，等对方）
+  ├─ 循环：pendingFiles（优先级路径优先）→ 分批 24 个 → 池执行
+  │    worker: 读 → 二进制检查 → 解析 → 提取 → 结果 + hash（从不抛出）
+  │    主线程: 一个事务写一批；失败则逐文件重试，坏文件标 error
+  ├─ 直到无 pending 或 20 轮
+  └─ 写 indexed_at，wal_checkpoint(TRUNCATE)，无 pending 时释放锁
+```
+
+优先级：`prioritize(paths)` 直接 `stat` 这些文件，stamp 变了就立刻入队并插队，不等下一次扫描；索引运行期间全局扫描最疏 2 分钟一次，避免与写库争抢主线程。
+
+## worker 池
+
+- 固定大小 `min(8, cpus - 1)`，任务批 24 个文件，每 worker 同时最多 2 批在途（1 批在算、1 批排队）。
+- 结果通过 `postMessage` 传回（结构化克隆），附带 `batchMs`（worker 自身耗时）与 `ipcMs`（传输耗时），用于定位瓶颈。
+- worker 遇到 tree-sitter abort（`Aborted()` 等）→ 上报结果并标记 `exiting` → 退出；主线程收到后立即把该槽位置空并重启一个 worker，避免把下一个任务发给正在退出的线程。
+- 全部 worker 死亡且无法重启 → 退化为当前线程内联索引，保证不中断。
+- worker 的 stdout 被丢弃（主进程 stdout 是 JSON-RPC 通道），stderr 手工转发。
+
+## 存储结构
+
+`node:sqlite`，WAL，`synchronous = NORMAL`，`wal_autocheckpoint = 0`（每轮索引结束 checkpoint 一次；Windows 上自动 checkpoint 让批量写入慢 5 倍）。
+
+| 表 | 内容 | 索引 |
+| --- | --- | --- |
+| `files` | path（项目相对、posix）、lang、package、size、mtime_ms、content_hash、status、error | path UNIQUE |
+| `symbols` | 声明级符号：name、kind、container、qualified_name、range、signature、doc、modifiers | name_lower、qualified_name、(file_id, line) |
+| `refs` | 引用：name、kind（call/type/value/import/extends/implements/new/annotation）、range、receiver、container | (name_lower, kind)、(file_id, line) |
+| `type_uses` | 纯类型提及按 (file_id, name_lower) 聚合计数 | name_lower |
+| `imports` | file_id → module、items | (file_id, module) |
+
+`INDEX_VERSION` 变化时整个库清空重建。
+
+## 引用解析（查询时）
+
+不做类型检查，按名字 + 作用域规则打分：
+
+- 同文件 +8；receiver 与声明容器同名 +4；方法 / 函数 +1。
+- 语言家族可见性：Java/Kotlin 同包或显式 import 可见，否则 −100；Go 同目录可见、import 可见、未导出不可见；TS/JS/Python 相对 / 路径 import 匹配 +5、同目录 +2。
+- 得分最高的声明为解析结果；差距不足时多个候选并列并给出 `confidence`。
+
+调用树在引用解析之上做 BFS（去环、节点预算），`via` 记录调用点。
+
+## 主动使用层
+
+- `.mcp.json` 中 `alwaysLoad: true`：工具不进入 ToolSearch 延迟加载。
+- skill `code-index`：工具选择表、规则（先查索引、消歧、partial/stale、confidence 限制、仅声明级）。
+- `SessionStart`：根据索引库是否存在提示“索引可用 / 正在建立”。
+- `UserPromptSubmit`：问题命中调用链 / 引用 / 定义关键词时追加 `additionalContext`。
+- hooks 为 POSIX sh：`run-hook.cmd`（cmd/sh 多语言启动器）→ `advise-*` 脚本 → 有 `node` 时调用 `mcp-server.mjs hook …`，否则输出静态提示；任何失败都静默放行（`onError: allow`，退出码 0）。
+
+## 与 IntelliJ 的对照
+
+| IntelliJ | 本插件 |
+| --- | --- |
+| `FileBasedIndex` 扩展 + `DataIndexer.map(FileContent)` | `LanguageExtractor.extract(tree, source)` |
+| 可索引文件集（`IndexableFileSet`，排除规则） | `git ls-files` + 扩展名 + 大小 / 二进制过滤 |
+| `IndexingStamp` / `ChangedFilesCollector` 增量 | size/mtime stamp 差分 + 查询触碰文件的即时 stat 校验 |
+| dumb mode / `ensureUpToDate` | `ensureFresh`：小批量同步补齐，大批量后台 + partial |
+| `MapReduceIndex` forward + inverted（mmap 文件） | SQLite 表 + 二级索引，按文件整体替换 |
+| PSI 解析（精确） | tree-sitter + 名字 / 可见性打分（近似） |

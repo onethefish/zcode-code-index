@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "code-index": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${ZCODE_PLUGIN_ROOT}/mcp-server.mjs"],
+      "cwd": "${ZCODE_PROJECT_DIR}",
+      "env": {
+        "ZCODE_PLUGIN_ROOT": "${ZCODE_PLUGIN_ROOT}",
+        "ZCODE_PLUGIN_DATA": "${ZCODE_PLUGIN_DATA}"
+      },
+      "alwaysLoad": true,
+      "timeoutMs": 60000
+    }
+  }
+}

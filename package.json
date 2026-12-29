@@ -1,0 +1,31 @@
+{
+  "name": "zcode-code-index",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ZCode plugin: persistent workspace code index (symbols, references, call graph) built with tree-sitter, exposed as MCP tools and used proactively through a skill and hooks.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "smoke": "node scripts/smoke.mjs",
+    "bench": "node scripts/bench.mjs",
+    "verify": "npm run typecheck && npm test && npm run build && npm run smoke"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.0.0",
+    "tree-sitter-wasms": "0.1.13",
+    "web-tree-sitter": "0.25.10",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3",
+    "vitest": "^5.0.5"
+  }
+}

@@ -1,0 +1,241 @@
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+
+/**
+ * End-to-end smoke test of the built plugin: spawns `plugins/zcode-code-index/mcp-server.mjs`
+ * over stdio (real worker threads), exercises every tool on a throwaway project, then
+ * checks both hook modes. Usage: node scripts/smoke.mjs [projectDir]
+ */
+const root = resolve(import.meta.dirname, "..");
+const serverPath = join(root, "plugins", "zcode-code-index", "mcp-server.mjs");
+const project = process.argv[2] ? resolve(process.argv[2]) : await createProject();
+const dataDir = await mkdtemp(join(tmpdir(), "zcode-code-index-smoke-data-"));
+
+async function createProject() {
+  const dir = await mkdtemp(join(tmpdir(), "zcode-code-index-smoke-project-"));
+  const write = async (relativePath, content) => {
+    await mkdir(dirname(join(dir, relativePath)), { recursive: true });
+    await writeFile(join(dir, relativePath), content, "utf8");
+  };
+  await write(
+    "src/store.ts",
+    `import { beta } from "./util";
+/** Holds items. */
+export class Store {
+  items: string[] = [];
+  add(item: string) { this.items.push(item); return beta(item); }
+}
+export function alpha(n: number) { return new Store().add(String(n)); }
+`,
+  );
+  await write("src/util.ts", `export function beta(s: string) { return s.trim(); }\n`);
+  await write(
+    "src/main.ts",
+    `import { alpha } from "./store";
+alpha(1);
+`,
+  );
+  await write(
+    "app/Sample.java",
+    `package app;
+import java.util.List;
+/** Service. */
+public class Service {
+  public int serve(List<String> xs) { return xs.size() + helper(); }
+  private static int helper() { return 1; }
+}
+`,
+  );
+  await write("docs/readme.md", "# docs\n");
+  return dir;
+}
+
+const child = spawn(process.execPath, [serverPath], {
+  cwd: project,
+  env: { ...process.env, ZCODE_PROJECT_DIR: project, ZCODE_PLUGIN_DATA: dataDir },
+  stdio: ["pipe", "pipe", "pipe"],
+});
+const stderr = [];
+child.stderr.on("data", (chunk) => stderr.push(String(chunk)));
+
+let nextId = 1;
+const pending = new Map();
+const reader = createInterface({ input: child.stdout });
+reader.on("line", (line) => {
+  let message;
+  try {
+    message = JSON.parse(line);
+  } catch {
+    console.error("non-JSON stdout line:", line);
+    return;
+  }
+  if (message.id !== undefined && pending.has(message.id)) {
+    const { resolve: done, reject } = pending.get(message.id);
+    pending.delete(message.id);
+    if (message.error) reject(new Error(JSON.stringify(message.error)));
+    else done(message.result);
+  }
+});
+
+function request(method, params) {
+  const id = nextId++;
+  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+  return new Promise((resolvePromise, reject) => pending.set(id, { resolve: resolvePromise, reject }));
+}
+function notify(method, params) {
+  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+}
+
+const failures = [];
+function check(condition, label) {
+  console.log(`${condition ? "ok  " : "FAIL"} ${label}`);
+  if (!condition) failures.push(label);
+}
+const started = Date.now();
+const text = (result) => JSON.parse(result.content[0].text);
+
+try {
+  const init = await request("initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "smoke", version: "0" },
+  });
+  check(Boolean(init.serverInfo?.name), `initialize -> ${init.serverInfo?.name} ${init.serverInfo?.version}`);
+  notify("notifications/initialized", {});
+
+  const tools = await request("tools/list", {});
+  const names = tools.tools.map((tool) => tool.name).sort();
+  check(
+    JSON.stringify(names) ===
+      JSON.stringify(["analyze_calls", "find_references", "get_file_structure", "get_symbol_at", "index_status", "search_file", "search_symbol"]),
+    `tools/list -> ${names.join(", ")}`,
+  );
+
+  // Wait for background indexing of the throwaway project.
+  let status;
+  for (let i = 0; i < 100; i++) {
+    status = text(await request("tools/call", { name: "index_status", arguments: {} }));
+    if (status.filesPending === 0 && status.filesIndexed > 0) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  check(status.filesIndexed >= 4 && status.filesPending === 0, `index_status -> ${status.filesIndexed} indexed, ${status.filesPending} pending, worker=${status.workerMode}`);
+  check(status.workerMode === "workers", "indexing ran in worker threads");
+
+  const search = text(await request("tools/call", { name: "search_symbol", arguments: { query: "beta" } }));
+  check(search.symbols.length === 1 && search.symbols[0].file === "src/util.ts", `search_symbol beta -> ${search.symbols[0]?.qualifiedName} @ ${search.symbols[0]?.file}:${search.symbols[0]?.line}`);
+
+  const outline = text(await request("tools/call", { name: "get_file_structure", arguments: { file: "src/store.ts" } }));
+  check(outline.outline.length === 2 && outline.outline[0].name === "Store" && outline.outline[0].doc === "Holds items.", `get_file_structure -> ${outline.outline.map((n) => `${n.kind} ${n.name}(${n.children.length})`).join(", ")}`);
+
+  const storeLine = (await readFile(join(project, "src", "store.ts"), "utf8")).split(/\r?\n/)[4];
+  const betaColumn = storeLine.indexOf("beta") + 1;
+  const at = text(await request("tools/call", { name: "get_symbol_at", arguments: { file: "src/store.ts", line: 5, column: betaColumn } }));
+  check(at.resolved?.resolutions?.[0]?.symbol?.qualifiedName === "beta" && at.resolved.resolutions[0].confidence === "high", `get_symbol_at beta call -> ${at.resolved?.resolutions?.[0]?.symbol?.qualifiedName} (${at.resolved?.resolutions?.[0]?.confidence})`);
+
+  const refs = text(await request("tools/call", { name: "find_references", arguments: { name: "beta" } }));
+  check(refs.references.length === 1 && refs.references[0].file === "src/store.ts", `find_references beta -> ${refs.references.length} refs in ${refs.files} file(s)`);
+
+  const incoming = text(await request("tools/call", { name: "analyze_calls", arguments: { name: "alpha", direction: "incoming" } }));
+  check(incoming.tree.children.length === 1 && incoming.tree.children[0].fileLevel === "src/main.ts", `analyze_calls incoming alpha -> ${incoming.tree.children.map((c) => c.symbol?.qualifiedName ?? `file-level:${c.fileLevel}`).join(", ")}`);
+
+  const outgoing = text(await request("tools/call", { name: "analyze_calls", arguments: { name: "add", container: "Store", direction: "outgoing" } }));
+  check(outgoing.tree.children.map((c) => c.symbol).join(",") === "beta" && outgoing.tree.children[0].via[0].line === 5, `analyze_calls outgoing Store.add -> ${outgoing.tree.children.map((c) => `${c.symbol}@${c.via[0]?.file}:${c.via[0]?.line}`).join(", ")}`);
+
+  const javaRefs = text(await request("tools/call", { name: "find_references", arguments: { name: "helper", container: "Service" } }));
+  check(javaRefs.references.length === 1 && javaRefs.references[0].file === "app/Sample.java", `find_references Service.helper -> ${javaRefs.references.length} ref`);
+
+  const files = text(await request("tools/call", { name: "search_file", arguments: { pattern: "*.ts" } }));
+  check(JSON.stringify(files.files) === JSON.stringify(["src/main.ts", "src/store.ts", "src/util.ts"]), `search_file *.ts -> ${files.files.join(", ")}`);
+
+  // Restart on the same data dir: the stored index must be reused without re-indexing.
+  reader.close();
+  child.kill();
+  await new Promise((r) => setTimeout(r, 300));
+  const second = spawn(process.execPath, [serverPath], { cwd: project, env: { ...process.env, ZCODE_PROJECT_DIR: project, ZCODE_PLUGIN_DATA: dataDir }, stdio: ["pipe", "pipe", "pipe"] });
+  const secondReader = createInterface({ input: second.stdout });
+  const secondPending = new Map();
+  secondReader.on("line", (line) => {
+    const message = JSON.parse(line);
+    const entry = secondPending.get(message.id);
+    if (entry) {
+      secondPending.delete(message.id);
+      entry(message.result);
+    }
+  });
+  const call = (id, method, params) => {
+    second.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    return new Promise((r) => secondPending.set(id, r));
+  };
+  await call(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "0" } });
+  second.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} })}\n`);
+  const again = JSON.parse((await call(2, "tools/call", { name: "search_symbol", arguments: { query: "Service" } })).content[0].text);
+  check(again.symbols[0]?.qualifiedName === "app.Service", `restart reuses index -> ${again.symbols[0]?.qualifiedName}`);
+  secondReader.close();
+  second.kill();
+
+  // Hook modes.
+  const hookEnv = { ...process.env, ZCODE_PLUGIN_DATA: dataDir };
+  const sessionOut = await new Promise((done) => {
+    const p = spawn(process.execPath, [serverPath, "hook", "session-start"], { env: hookEnv, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", (c) => (out += String(c)));
+    p.on("close", () => done(out));
+    p.stdin.end(`${JSON.stringify({ cwd: project })}\n`);
+  });
+  const sessionJson = JSON.parse(sessionOut);
+  check(sessionJson.hookSpecificOutput?.hookEventName === "SessionStart" && /index is available/.test(sessionJson.hookSpecificOutput.additionalContext), "hook session-start emits context");
+
+  const promptOut = await new Promise((done) => {
+    const p = spawn(process.execPath, [serverPath, "hook", "prompt"], { env: hookEnv, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", (c) => (out += String(c)));
+    p.on("close", () => done(out));
+    p.stdin.end(`${JSON.stringify({ cwd: project, prompt: "谁调用了 alpha？" })}\n`);
+  });
+  check(JSON.parse(promptOut).hookSpecificOutput?.hookEventName === "UserPromptSubmit", "hook prompt matches call-chain question");
+  const quiet = await new Promise((done) => {
+    const p = spawn(process.execPath, [serverPath, "hook", "prompt"], { env: hookEnv, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", (c) => (out += String(c)));
+    p.on("close", () => done(out));
+    p.stdin.end(`${JSON.stringify({ cwd: project, prompt: "帮我改一下 README 的措辞" })}\n`);
+  });
+  check(quiet.trim() === "", "hook prompt stays silent for unrelated prompts");
+
+  // The sh wrappers used by hooks.json.
+  const hooksDir = join(root, "plugins", "zcode-code-index", "hooks");
+  const wrapper = await new Promise((done) => {
+    const p = spawn("sh", [join(hooksDir, "advise-prompt")], { env: { ...hookEnv, CLAUDE_PLUGIN_ROOT: join(root, "plugins", "zcode-code-index") }, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", (c) => (out += String(c)));
+    p.on("close", (code) => done({ out, code }));
+    p.stdin.end(`${JSON.stringify({ cwd: project, prompt: "where is alpha defined?" })}\n`);
+  });
+  check(wrapper.code === 0 && JSON.parse(wrapper.out).hookSpecificOutput?.hookEventName === "UserPromptSubmit", "sh wrapper advise-prompt works");
+  const sessionWrapper = await new Promise((done) => {
+    const p = spawn("sh", [join(hooksDir, "advise-session")], { env: { ...hookEnv, CLAUDE_PLUGIN_ROOT: join(root, "plugins", "zcode-code-index") }, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", (c) => (out += String(c)));
+    p.on("close", (code) => done({ out, code }));
+    p.stdin.end(`${JSON.stringify({ cwd: project })}\n`);
+  });
+  check(sessionWrapper.code === 0 && JSON.parse(sessionWrapper.out).hookSpecificOutput?.hookEventName === "SessionStart", "sh wrapper advise-session works");
+
+  const log = await readFile(join(dataDir, "logs", "index.log"), "utf8").catch(() => "");
+  check(/indexing finished/.test(log), "log file written under ZCODE_PLUGIN_DATA/logs");
+} catch (error) {
+  failures.push(`exception: ${error instanceof Error ? error.stack : String(error)}`);
+  console.error(error);
+} finally {
+  reader.close();
+  child.kill();
+}
+
+if (stderr.length > 0) console.log(`server stderr (${stderr.length} chunks):\n${stderr.join("").slice(0, 2000)}`);
+console.log(`\n${failures.length === 0 ? "SMOKE PASSED" : `SMOKE FAILED (${failures.length})`}: ${failures.join("; ")} in ${Date.now() - started} ms`);
+if (!process.argv[2]) await rm(project, { recursive: true, force: true });
+await rm(dataDir, { recursive: true, force: true });
+process.exit(failures.length === 0 ? 0 : 1);

@@ -1,0 +1,36 @@
+{
+  "name": "zcode-code-index-marketplace",
+  "description": "zcode-code-index 的本地插件市场：为 ZCode agent 提供工作区代码索引（符号、引用、调用链）工具。",
+  "owner": {
+    "name": "fish001"
+  },
+  "plugins": [
+    {
+      "name": "zcode-code-index",
+      "source": "./plugins/zcode-code-index",
+      "displayName": "ZCode Code Index",
+      "displayName_i18n": {
+        "zh-CN": "ZCode 代码索引",
+        "en-US": "ZCode Code Index"
+      },
+      "description": "Workspace code index for ZCode agents: symbol search, file outline, go-to-definition, reference lookup and call hierarchy over an incremental tree-sitter index that is persisted per project. Use it instead of text search and broad Explore sweeps for 'where is X defined', 'who calls X' and 'what does this file declare'.",
+      "description_i18n": {
+        "en": "Workspace code index for ZCode agents: symbol search, file outline, go-to-definition, reference lookup and call hierarchy over an incremental tree-sitter index that is persisted per project. Use it instead of text search and broad Explore sweeps for 'where is X defined', 'who calls X' and 'what does this file declare'.",
+        "zh-CN": "面向 ZCode agent 的工作区代码索引：基于按项目持久化的增量 tree-sitter 索引，提供符号搜索、文件大纲、定义跳转、引用查找与调用层级。回答“X 在哪定义”“谁调用 X”“这个文件声明了什么”时，用它替代文本搜索和大范围 Explore 扫描。"
+      },
+      "version": "0.1.0",
+      "author": {
+        "name": "fish001"
+      },
+      "category": "developer-tools",
+      "keywords": [
+        "code-index",
+        "symbols",
+        "references",
+        "call-hierarchy",
+        "tree-sitter",
+        "code-navigation"
+      ]
+    }
+  ]
+}

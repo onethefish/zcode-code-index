@@ -1,0 +1,12 @@
+{
+  "version": "0.1.0",
+  "builtAt": "2026-12-29T08:54:12.594Z",
+  "grammars": [
+    "tree-sitter-typescript.wasm",
+    "tree-sitter-tsx.wasm",
+    "tree-sitter-java.wasm",
+    "tree-sitter-kotlin.wasm",
+    "tree-sitter-python.wasm",
+    "tree-sitter-go.wasm"
+  ]
+}
