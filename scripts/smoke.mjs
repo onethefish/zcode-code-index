@@ -1,8 +1,11 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 
 /**
  * End-to-end smoke test of the built plugin: spawns `plugins/zcode-code-index/mcp-server.mjs`
@@ -13,6 +16,9 @@ const root = resolve(import.meta.dirname, "..");
 const serverPath = join(root, "plugins", "zcode-code-index", "mcp-server.mjs");
 const project = process.argv[2] ? resolve(process.argv[2]) : await createProject();
 const dataDir = await mkdtemp(join(tmpdir(), "zcode-code-index-smoke-data-"));
+// Isolate from the user's real ZCode project database; the smoke test creates its own fixture.
+const projectDbPath = join(dataDir, "zcode-projects.sqlite");
+process.env.ZCODE_CODE_INDEX_PROJECT_DB = projectDbPath;
 
 async function createProject() {
   const dir = await mkdtemp(join(tmpdir(), "zcode-code-index-smoke-project-"));
@@ -176,6 +182,53 @@ try {
   secondReader.close();
   second.kill();
 
+  // Per-project switch: a disabled project answers with state "disabled" and hooks stay quiet.
+  const canonicalProject = resolve(project).split("\\").join("/");
+  const projectKey = createHash("sha256").update(process.platform === "win32" ? canonicalProject.toLowerCase() : canonicalProject).digest("hex").slice(0, 16);
+  const settingsFile = join(dataDir, "settings.json");
+  await writeFile(settingsFile, JSON.stringify({ version: 1, projects: { [projectKey]: { enabled: false } } }), "utf8");
+  const third = spawn(process.execPath, [serverPath], { cwd: project, env: { ...process.env, ZCODE_PROJECT_DIR: project, ZCODE_PLUGIN_DATA: dataDir }, stdio: ["pipe", "pipe", "pipe"] });
+  const thirdReader = createInterface({ input: third.stdout });
+  const thirdPending = new Map();
+  thirdReader.on("line", (line) => {
+    const message = JSON.parse(line);
+    const entry = thirdPending.get(message.id);
+    if (entry) { thirdPending.delete(message.id); entry(message.result); }
+  });
+  const callThird = (id, method, params) => {
+    third.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}
+`);
+    return new Promise((r) => thirdPending.set(id, r));
+  };
+  await callThird(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "0" } });
+  third.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} })}
+`);
+  const disabledSearch = text(await callThird(2, "tools/call", { name: "search_symbol", arguments: { query: "beta" } }));
+  check(disabledSearch.disabled === true && disabledSearch.state === "disabled", `disabled project -> state=${disabledSearch.state}`);
+  const disabledStatus = text(await callThird(3, "tools/call", { name: "index_status", arguments: {} }));
+  check(disabledStatus.state === "disabled", `disabled project index_status -> state=${disabledStatus.state}`);
+  thirdReader.close();
+  third.kill();
+  const disabledHookOut = await new Promise((done) => {
+    const p = spawn(process.execPath, [serverPath, "hook", "session-start"], { env: { ...process.env, ZCODE_PLUGIN_DATA: dataDir }, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", (c) => (out += String(c)));
+    p.on("close", () => done(out));
+    p.stdin.end(`${JSON.stringify({ cwd: project })}
+`);
+  });
+  check(/disabled/.test(JSON.parse(disabledHookOut).hookSpecificOutput?.additionalContext || ""), "hook session-start mentions disabled index");
+  const disabledPromptOut = await new Promise((done) => {
+    const p = spawn(process.execPath, [serverPath, "hook", "prompt"], { env: { ...process.env, ZCODE_PLUGIN_DATA: dataDir }, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", (c) => (out += String(c)));
+    p.on("close", () => done(out));
+    p.stdin.end(`${JSON.stringify({ cwd: project, prompt: "谁调用了 alpha？" })}
+`);
+  });
+  check(disabledPromptOut.trim() === "", "hook prompt stays silent while index disabled");
+  await rm(settingsFile, { force: true });
+
   // Hook modes.
   const hookEnv = { ...process.env, ZCODE_PLUGIN_DATA: dataDir };
   const sessionOut = await new Promise((done) => {
@@ -226,6 +279,99 @@ try {
 
   const log = await readFile(join(dataDir, "logs", "index.log"), "utf8").catch(() => "");
   check(/indexing finished/.test(log), "log file written under ZCODE_PLUGIN_DATA/logs");
+
+  // Extension entry: activate with a minimal host context and drive the Index Manager view tools.
+  const pluginDir = join(root, "plugins", "zcode-code-index");
+  const extensionModule = await import(pathToFileURL(join(pluginDir, "extension-main.mjs")).href);
+  const viewDefs = new Map();
+  const commandHandlers = new Map();
+  const fakeCtx = {
+    extension: { id: "zcode-code-index@smoke", version: "0.3.0", path: pluginDir, dataPath: dataDir },
+    log: { info() {}, warn() {}, error() {} },
+    commands: { register(id, handler) { commandHandlers.set(id, handler); return { dispose() {} }; } },
+    views: {
+      register(id, definition) { viewDefs.set(id, definition); return { dispose() {} }; },
+      async open() {},
+    },
+    workbench: { async visibleSessions() { return [{ sessionId: "sess_smoke", focused: true, workspace: { workspacePath: project } }]; } },
+  };
+  await extensionModule.activate(fakeCtx);
+  const managerView = viewDefs.get("index-manager");
+  check(Boolean(managerView && commandHandlers.has("open-index-manager")), "extension registers index-manager view and command");
+  const callView = (name, args) => managerView.tools[name].run(args ?? {}, {});
+  const firstList = await callView("list_projects");
+  const listedProject = firstList.projects?.find((item) => item.roots?.some((entry) => entry.root === project));
+  check(firstList.ok === true && Boolean(listedProject) && listedProject.current === true, `list_projects -> ${listedProject?.name ?? "missing"} (${firstList.projects?.length ?? 0})`);
+  const toggledOff = await callView("set_project_enabled", { key: listedProject.key, enabled: false });
+  check(toggledOff.ok === true && toggledOff.enabled === false, "set_project_enabled -> false");
+  const deleted = await callView("delete_project", { key: listedProject.key });
+  check(deleted.ok === true && (deleted.deleted === true || deleted.pending === true), `delete_project -> deleted=${deleted.deleted} pending=${deleted.pending}`);
+
+  // Multi-root ZCode project: one project with two source folders, switched and indexed as a whole.
+  const secondRoot = await mkdtemp(join(tmpdir(), "zcode-code-index-smoke-second-"));
+  await mkdir(join(secondRoot, "lib"), { recursive: true });
+  await writeFile(join(secondRoot, "lib", "extra.ts"), "export function extraHelper() { return 7; }\n", "utf8");
+  const fixtureDb = new DatabaseSync(projectDbPath);
+  fixtureDb.exec(`
+    CREATE TABLE projects (
+      project_id TEXT PRIMARY KEY, host_id TEXT NOT NULL, name TEXT NOT NULL,
+      name_overridden INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0,
+      pinned_at INTEGER, deleted INTEGER NOT NULL DEFAULT 0, deleted_at INTEGER,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE project_roots (
+      project_id TEXT NOT NULL, root_path TEXT NOT NULL, position INTEGER NOT NULL, is_primary INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (project_id, root_path)
+    );
+  `);
+  fixtureDb
+    .prepare("INSERT INTO projects(project_id, host_id, name, name_overridden, position, pinned, deleted, created_at, updated_at) VALUES('p-smoke-multi', 'local', 'Smoke Multi', 0, 0, 0, 0, 1, 1)")
+    .run();
+  fixtureDb.prepare("INSERT INTO project_roots(project_id, root_path, position, is_primary) VALUES('p-smoke-multi', ?, 0, 1)").run(project);
+  fixtureDb.prepare("INSERT INTO project_roots(project_id, root_path, position, is_primary) VALUES('p-smoke-multi', ?, 1, 0)").run(secondRoot);
+  fixtureDb.close();
+
+  const multiList = await callView("list_projects");
+  const multi = multiList.projects?.find((item) => item.key === "zcode:p-smoke-multi");
+  check(
+    multi?.projectId === "p-smoke-multi" && multi.roots?.length === 2 && multi.roots[0]?.isPrimary === true,
+    `multi-root project -> ${multi?.name ?? "missing"} roots=${multi?.roots?.length ?? 0}`,
+  );
+  const updateStarted = await callView("update_project", { key: "zcode:p-smoke-multi" });
+  check(updateStarted.ok === true && updateStarted.job?.status === "running", "update_project (multi-root) started");
+  let multiDone = null;
+  for (let attempt = 0; attempt < 120; attempt++) {
+    const current = await callView("list_projects");
+    const entry = current.projects?.find((item) => item.key === "zcode:p-smoke-multi");
+    if (entry?.job?.status === "done") {
+      multiDone = entry;
+      break;
+    }
+    if (entry?.job?.status === "error") throw new Error(entry.job.error ?? "multi-root update failed");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  check(Boolean(multiDone) && multiDone.stats.filesIndexed >= 5, `multi-root index built -> ${multiDone?.stats.filesIndexed ?? 0} files`);
+  const multiOff = await callView("set_project_enabled", { key: "zcode:p-smoke-multi", enabled: false });
+  const settingsAfterToggle = JSON.parse(await readFile(settingsFile, "utf8"));
+  check(
+    multiOff.ok === true && settingsAfterToggle.zcodeProjects?.["p-smoke-multi"]?.enabled === false,
+    "multi-root switch stored at project level",
+  );
+  const multiDeleted = await callView("delete_project", { key: "zcode:p-smoke-multi" });
+  check(multiDeleted.ok === true && (multiDeleted.deleted === true || multiDeleted.pending === true), `multi-root delete_project -> pending=${multiDeleted.pending}`);
+  let multiCleared = false;
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const current = await callView("list_projects");
+    const entry = current.projects?.find((item) => item.key === "zcode:p-smoke-multi");
+    if (entry && !entry.pendingDelete && !entry.indexExists) {
+      multiCleared = true;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  check(multiCleared, "multi-root index deleted (or cleared by the live MCP runtime)");
+  await rm(secondRoot, { recursive: true, force: true });
+  extensionModule.deactivate();
 } catch (error) {
   failures.push(`exception: ${error instanceof Error ? error.stack : String(error)}`);
   console.error(error);

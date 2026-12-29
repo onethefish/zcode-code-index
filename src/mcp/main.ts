@@ -1,14 +1,16 @@
 #!/usr/bin/env node
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
-import { IndexPipeline } from "../index/pipeline.js";
+import type { IndexPipeline } from "../index/pipeline.js";
+import { registerProjectSync } from "../projects/registry.js";
 import { createLogger } from "../util/log.js";
-import { normalizeRoot, projectKey, projectLabel } from "../util/paths.js";
+import { normalizeRoot, projectLabel } from "../util/paths.js";
 import { runHook } from "./hooks.js";
+import { ProjectRuntime } from "./runtime.js";
 import {
   analyzeCalls,
   findReferences,
@@ -17,7 +19,6 @@ import {
   indexStatus,
   searchFile,
   searchSymbol,
-  type ToolContext,
 } from "./tools.js";
 
 declare const __PLUGIN_VERSION__: string | undefined;
@@ -42,21 +43,35 @@ async function serve(): Promise<void> {
   const dataDir = process.env.ZCODE_PLUGIN_DATA ?? process.env.CLAUDE_PLUGIN_DATA ?? join(homedir(), ".zcode-code-index");
   await mkdir(dataDir, { recursive: true });
   const log = createLogger(join(dataDir, "logs", "index.log"), `${projectLabel(root)}`);
-  const projectDir = join(dataDir, "projects", projectKey(root));
-  await mkdir(projectDir, { recursive: true });
-  await registerProject(dataDir, root);
+  registerProjectSync(dataDir, root);
 
-  const pipeline = await IndexPipeline.open({ root, storePath: join(projectDir, "index.sqlite"), lockPath: join(projectDir, "index.lock"), log });
-  process.once("exit", () => pipeline.disposeSync());
+  // The pipeline opens lazily on the first tool call and stays closed while the
+  // user has switched this project's index off in the Index Manager console.
+  const runtime = new ProjectRuntime(root, dataDir, log);
+  runtime.startWatching();
+  process.once("exit", () => runtime.disposeSync());
   process.once("SIGINT", () => process.exit(0));
   process.once("SIGTERM", () => process.exit(0));
-  const ctx: ToolContext = { pipeline, projectRoot: root };
-  log.info("server started", { root, dataDir: projectDir, version: VERSION });
+  log.info("server started", { root, dataDir: runtime.projectDir, version: VERSION, enabled: runtime.isEnabled() });
 
   const server = new McpServer({ name: "code-index", version: VERSION });
-  const guard = async (work: () => Promise<unknown>): Promise<CallToolResult> => {
+  const disabledPayload = () => ({
+    disabled: true,
+    state: "disabled",
+    projectRoot: root,
+    filesIndexed: 0,
+    filesPending: 0,
+    filesFailed: 0,
+    symbols: 0,
+    references: 0,
+    message:
+      "Code indexing is disabled for this workspace by the user (Index Manager in ZCode). Do not call code-index tools again in this session; use normal grep, file search, Read or Explore instead.",
+  });
+  const guard = async (work: (pipeline: IndexPipeline) => Promise<unknown>): Promise<CallToolResult> => {
     try {
-      return json(await work());
+      const pipeline = await runtime.pipelineForTool();
+      if (!pipeline) return json(disabledPayload());
+      return json(await work(pipeline));
     } catch (error) {
       log.error("tool failed", { error: describe(error) });
       return { isError: true, content: [{ type: "text", text: describe(error) }] };
@@ -64,7 +79,7 @@ async function serve(): Promise<void> {
   };
 
   const indexNote =
-    " Answers carry an `index` block: while `index.partial` is true some files are still being indexed, so retry or widen the search if a result seems missing.";
+    " Answers carry an `index` block: while `index.partial` is true some files are still being indexed, so retry or widen the search if a result seems missing. When indexing is disabled for this workspace the result has state \"disabled\"; fall back to normal search tools.";
 
   const locator = {
     name: z.string().min(1).optional().describe("Declaration name, case-insensitive. Omit only when file + line are given."),
@@ -92,7 +107,7 @@ async function serve(): Promise<void> {
         limit: z.number().int().positive().optional().describe("Max results, default 50."),
       },
     },
-    (input) => guard(() => searchSymbol(ctx, input)),
+    (input) => guard((pipeline) => searchSymbol({ pipeline, projectRoot: root }, input)),
   );
 
   server.registerTool(
@@ -104,7 +119,7 @@ async function serve(): Promise<void> {
         indexNote,
       inputSchema: { file: z.string().min(1).describe("Project-relative file path.") },
     },
-    (input) => guard(() => getFileStructure(ctx, input)),
+    (input) => guard((pipeline) => getFileStructure({ pipeline, projectRoot: root }, input)),
   );
 
   server.registerTool(
@@ -120,7 +135,7 @@ async function serve(): Promise<void> {
         column: z.number().int().positive().optional().describe("1-based column, default 1."),
       },
     },
-    (input) => guard(() => getSymbolAt(ctx, input)),
+    (input) => guard((pipeline) => getSymbolAt({ pipeline, projectRoot: root }, input)),
   );
 
   server.registerTool(
@@ -135,7 +150,7 @@ async function serve(): Promise<void> {
         limit: z.number().int().positive().optional().describe("Max reference entries, default 100. `filesList` always lists every file."),
       },
     },
-    (input) => guard(() => findReferences(ctx, input)),
+    (input) => guard((pipeline) => findReferences({ pipeline, projectRoot: root }, input)),
   );
 
   server.registerTool(
@@ -152,7 +167,7 @@ async function serve(): Promise<void> {
         maxNodes: z.number().int().positive().optional().describe("Node budget, default 200."),
       },
     },
-    (input) => guard(() => analyzeCalls(ctx, input)),
+    (input) => guard((pipeline) => analyzeCalls({ pipeline, projectRoot: root }, input)),
   );
 
   server.registerTool(
@@ -168,7 +183,7 @@ async function serve(): Promise<void> {
         limit: z.number().int().positive().optional().describe("Max results, default 100."),
       },
     },
-    (input) => guard(() => searchFile(ctx, input)),
+    (input) => guard((pipeline) => searchFile({ pipeline, projectRoot: root }, input)),
   );
 
   server.registerTool(
@@ -176,33 +191,13 @@ async function serve(): Promise<void> {
     {
       title: "Index Status",
       description:
-        "State of the workspace code index: files discovered/indexed/pending, symbol counts and background progress. Indexing starts automatically with the session; other code-index tools answer with partial results until filesPending is 0.",
+        "State of the workspace code index: files discovered/indexed/pending, symbol counts and background progress. Indexing starts automatically with the session when enabled; other code-index tools answer with partial results until filesPending is 0. Returns state \"disabled\" when the user turned the index off for this workspace.",
       inputSchema: {},
     },
-    () => guard(() => indexStatus(ctx)),
+    () => guard((pipeline) => indexStatus({ pipeline, projectRoot: root })),
   );
 
   await server.connect(new StdioServerTransport());
-}
-
-async function registerProject(dataDir: string, root: string): Promise<void> {
-  const registry = join(dataDir, "projects.jsonl");
-  const line = `${JSON.stringify({ key: projectKey(root), root, label: projectLabel(root), lastOpened: new Date().toISOString() })}\n`;
-  try {
-    const existing = await readFile(registry, "utf8").catch(() => "");
-    const entries = existing.split("\n").filter(Boolean).map((entry) => {
-      try {
-        return JSON.parse(entry) as { key?: string; root?: string; lastOpened?: string };
-      } catch {
-        return undefined;
-      }
-    });
-    const key = projectKey(root);
-    const kept = entries.filter((entry) => entry && entry.key !== key).map((entry) => JSON.stringify(entry));
-    await writeFile(registry, `${kept.length > 0 ? `${kept.join("\n")}\n` : ""}${line}`, "utf8");
-  } catch {
-    // The registry is a convenience for humans; indexing does not depend on it.
-  }
 }
 
 function json(value: unknown): CallToolResult {

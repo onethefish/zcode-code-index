@@ -6,7 +6,7 @@ license: MIT
 ---
 # 代码索引（code-index）
 
-本插件在后台为工作区维护一份**增量代码索引**（Java、Kotlin、TypeScript/TSX/JavaScript、Python、Go），并以 MCP 工具暴露。会话开始时自动建立或刷新；首次打开大仓库需要几十秒到几分钟，期间工具返回部分结果。
+本插件在后台为 ZCode 项目维护一份**增量代码索引**（Java、Kotlin、TypeScript/TSX/JavaScript、Python、Go），覆盖项目的全部源文件夹（一个项目可以有多个源文件夹），并以 MCP 工具暴露。会话开始时自动建立或刷新；首次打开大仓库需要几十秒到几分钟，期间工具返回部分结果。索引可在 ZCode 的「索引管理」面板中按项目启用/关闭、手动更新或删除；如果当前项目被关闭，工具会返回 `state: "disabled"`。
 
 ## 工具选择
 
@@ -27,7 +27,8 @@ license: MIT
 3. 每个结果带 `index` 块：`partial: true` 表示仍在后台索引，结果可能不全，看 `progress` 后稍后重试或换更具体的查询；`stale: true` 表示文件列表较久没刷新。
 4. `confidence` 为 `low` / `medium` 的解析是按名字 + import / 包规则推断的（tree-sitter 不做类型检查）。关键结论要 `Read` 对应位置确认后再引用。
 5. 索引只覆盖声明级元素：参数、函数内局部变量、字符串字面量不在索引里，这类问题用 grep。
-6. 结果里的路径相对工作区根（见 `index.projectRoot`）。
+6. 结果里的路径：单源文件夹项目相对主源文件夹（见 `index.projectRoot`，与旧版一致）；多源文件夹项目的路径为绝对路径，`index.roots`（或 `index_status.roots`）列出全部源文件夹。`file` 参数可直接传结果中的路径，也接受 `<源文件夹名>/<相对路径>`；`paths` 过滤可用相对路径（应用于每个源文件夹）、`<源文件夹名>/...` 或绝对路径。
+7. 如果任何索引工具返回 `disabled: true` 或 `state: "disabled"`，说明用户已在该项目关闭索引：本会话不要再调用索引工具，改用常规的 grep / 文件搜索 / Read / Explore。
 
 ## 典型流程
 

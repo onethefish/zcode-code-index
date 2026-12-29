@@ -1,0 +1,106 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { IndexPipeline } from "../../src/index/pipeline.js";
+import { findReferences, getFileStructure, indexStatus, normalizeRelative, searchFile, searchSymbol } from "../../src/mcp/tools.js";
+import { normalizeRoot, toPosix } from "../../src/util/paths.js";
+
+async function write(root: string, relativePath: string, content: string): Promise<void> {
+  await mkdir(dirname(join(root, relativePath)), { recursive: true });
+  await writeFile(join(root, relativePath), content, "utf8");
+}
+
+describe("multi-root IndexPipeline and tools", () => {
+  let rootA: string;
+  let rootB: string;
+  let data: string;
+  let pipeline: IndexPipeline;
+  let ctx: { pipeline: IndexPipeline; projectRoot: string };
+
+  beforeAll(async () => {
+    rootA = normalizeRoot(await mkdtemp(join(tmpdir(), "zcode-code-index-multi-a-")));
+    rootB = normalizeRoot(await mkdtemp(join(tmpdir(), "zcode-code-index-multi-b-")));
+    data = await mkdtemp(join(tmpdir(), "zcode-code-index-multi-data-"));
+    await write(rootA, "src/a.ts", "export function alpha() { return localA(); }\nfunction localA() { return 1; }\n");
+    await write(rootB, "src/b.ts", 'import { extraHelper } from "../lib/helper";\nexport function beta() { return extraHelper(); }\n');
+    await write(rootB, "lib/helper.ts", "export function extraHelper() { return 3; }\n");
+    pipeline = await IndexPipeline.open({
+      root: rootA,
+      extraRoots: [rootB],
+      storePath: join(data, "index.sqlite"),
+      lockPath: join(data, "index.lock"),
+      rescanIntervalMs: 0,
+    });
+    ctx = { pipeline, projectRoot: rootA };
+    await pipeline.ensureFresh();
+    expect(await pipeline.waitUntilComplete(30_000)).toBe(true);
+  });
+
+  afterAll(async () => {
+    await pipeline.close();
+    await rm(rootA, { recursive: true, force: true });
+    await rm(rootB, { recursive: true, force: true });
+    await rm(data, { recursive: true, force: true });
+  });
+
+  it("stores absolute paths for every root and keeps the primary root first", async () => {
+    expect(pipeline.rootPaths).toEqual([rootA, rootB]);
+    expect(pipeline.isMultiRoot).toBe(true);
+    const status = (await indexStatus(ctx)) as { roots: string[]; filesIndexed: number };
+    expect(status.roots).toEqual([rootA, rootB]);
+    expect(status.filesIndexed).toBe(3);
+    const stamps = [...pipeline.store.fileStamps().keys()].sort();
+    expect(stamps).toEqual(
+      [toPosix(join(rootA, "src/a.ts")), toPosix(join(rootB, "lib/helper.ts")), toPosix(join(rootB, "src/b.ts"))].sort(),
+    );
+  });
+
+  it("queries symbols and outlines across all source folders", async () => {
+    const alpha = (await searchSymbol(ctx, { query: "alpha" })) as { symbols: Array<{ file: string }>; index: { roots?: string[] } };
+    expect(alpha.symbols[0]!.file).toBe(toPosix(join(rootA, "src/a.ts")));
+    expect(alpha.index.roots).toEqual([rootA, rootB]);
+
+    const beta = (await searchSymbol(ctx, { query: "beta" })) as { symbols: Array<{ file: string }> };
+    const betaFile = toPosix(join(rootB, "src/b.ts"));
+    expect(beta.symbols[0]!.file).toBe(betaFile);
+
+    const outline = (await getFileStructure(ctx, { file: betaFile })) as { outline: Array<{ name: string }> };
+    expect(outline.outline.map((node) => node.name)).toEqual(["beta"]);
+
+    const label = basename(rootB);
+    expect(normalizeRelative(ctx, `${label}/src/b.ts`)).toBe(betaFile);
+    expect(normalizeRelative(ctx, join(rootB, "src", "b.ts"))).toBe(betaFile);
+    const byLabel = (await getFileStructure(ctx, { file: `${label}/src/b.ts` })) as { outline: Array<{ name: string }> };
+    expect(byLabel.outline.map((node) => node.name)).toEqual(["beta"]);
+
+    const refs = (await findReferences(ctx, { name: "extraHelper" })) as {
+      references: Array<{ file: string; confidence: string }>;
+    };
+    expect(refs.references.map((ref) => `${ref.file}:${ref.confidence}`)).toEqual([`${betaFile}:high`]);
+  });
+
+  it("filters file and symbol searches across source folders", async () => {
+    const all = (await searchFile(ctx, { pattern: "*.ts" })) as { files: string[] };
+    expect(all.files).toEqual(
+      [toPosix(join(rootA, "src/a.ts")), toPosix(join(rootB, "lib/helper.ts")), toPosix(join(rootB, "src/b.ts"))].sort(),
+    );
+    const relativeFilter = (await searchFile(ctx, { pattern: "*.ts", paths: ["src"] })) as { files: string[] };
+    expect(relativeFilter.files).toEqual([toPosix(join(rootA, "src/a.ts")), toPosix(join(rootB, "src/b.ts"))].sort());
+    const labelFilter = (await searchFile(ctx, { pattern: "*.ts", paths: [`${basename(rootB)}/lib`] })) as { files: string[] };
+    expect(labelFilter.files).toEqual([toPosix(join(rootB, "lib/helper.ts"))]);
+
+    const symbols = (await searchSymbol(ctx, { query: "helper", mode: "contains", paths: ["lib"] })) as {
+      symbols: Array<{ qualifiedName: string; file: string }>;
+    };
+    expect(symbols.symbols.map((symbol) => symbol.qualifiedName)).toEqual(["extraHelper"]);
+  });
+
+  it("detects touched files in a secondary root and rebuilds them immediately", async () => {
+    const secondaryFile = join(rootB, "src/b.ts");
+    await writeFile(secondaryFile, 'import { extraHelper } from "../lib/helper";\nexport function betaRenamed() { return extraHelper(); }\n', "utf8");
+    const outline = (await getFileStructure(ctx, { file: toPosix(secondaryFile) })) as { outline: Array<{ name: string }> };
+    expect(outline.outline.map((node) => node.name)).toEqual(["betaRenamed"]);
+    expect(await pipeline.waitUntilComplete(30_000)).toBe(true);
+  });
+});

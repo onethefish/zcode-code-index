@@ -7,9 +7,9 @@ var __export = (target, all) => {
 };
 
 // src/mcp/main.ts
-import { mkdir as mkdir3, readFile as readFile2, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join as join7 } from "node:path";
+import { mkdir as mkdir3 } from "node:fs/promises";
+import { homedir as homedir2 } from "node:os";
+import { join as join12 } from "node:path";
 
 // node_modules/@modelcontextprotocol/server/dist/chunk-Br0eD_fh.mjs
 var __create = Object.create;
@@ -19521,21 +19521,21 @@ function visit(schema, fnOrHandlers) {
     const h = fnOrHandlers[node2._zod.def.type];
     return h ? h(node2, rewritten) : node2;
   };
-  const cache = /* @__PURE__ */ new Map();
+  const cache2 = /* @__PURE__ */ new Map();
   function run2(s) {
-    const cached2 = cache.get(s);
+    const cached2 = cache2.get(s);
     if (cached2 === RESOLVING) {
       return new $ZodLazy({
         type: "lazy",
-        getter: () => cache.get(s)
+        getter: () => cache2.get(s)
       });
     }
     if (cached2 !== void 0)
       return cached2;
-    cache.set(s, RESOLVING);
+    cache2.set(s, RESOLVING);
     const inner = mapInner(s);
     const mapped = fn(inner, inner !== s);
-    cache.set(s, mapped);
+    cache2.set(s, mapped);
     return mapped;
   }
   function mapInner(s) {
@@ -33675,14 +33675,480 @@ var StdioServerTransport = class {
   }
 };
 
+// src/projects/registry.ts
+import { readFileSync } from "node:fs";
+import { join as join2 } from "node:path";
+
+// src/util/atomic.ts
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+function sleepSync(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const until = Date.now() + ms;
+    while (Date.now() < until) {
+    }
+  }
+}
+function writeFileAtomicSync(filePath, content, attempts = 5) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  writeFileSync(tmp, content, "utf8");
+  for (let attempt = 1; ; attempt++) {
+    try {
+      renameSync(tmp, filePath);
+      return;
+    } catch (error62) {
+      const code = error62.code;
+      const transient = code === "EPERM" || code === "EBUSY" || code === "EACCES";
+      if (!transient || attempt >= attempts) {
+        try {
+          rmSync(tmp, { force: true });
+        } catch {
+        }
+        throw error62;
+      }
+      sleepSync(10 * attempt);
+    }
+  }
+}
+
+// src/util/paths.ts
+import { createHash } from "node:crypto";
+import { dirname as dirname2, isAbsolute, join, relative, resolve, sep } from "node:path";
+function normalizeRoot(root) {
+  return resolve(root);
+}
+function toPosix(path) {
+  return sep === "\\" ? path.split(sep).join("/") : path;
+}
+function toProjectPath(root, target) {
+  const absolute = isAbsolute(target) ? target : join(root, target);
+  const relativePath = relative(root, absolute);
+  return toPosix(relativePath);
+}
+function projectKey(root) {
+  const canonical = toPosix(normalizeRoot(root));
+  return createHash("sha256").update(process.platform === "win32" ? canonical.toLowerCase() : canonical).digest("hex").slice(0, 16);
+}
+function projectLabel(root) {
+  const name2 = toPosix(normalizeRoot(root)).split("/").filter(Boolean).at(-1) ?? "project";
+  return `${name2}-${projectKey(root).slice(0, 6)}`;
+}
+
+// src/projects/registry.ts
+var REGISTRY_FILE = "projects.jsonl";
+function registryPath(dataDir) {
+  return join2(dataDir, REGISTRY_FILE);
+}
+function parseEntry(line) {
+  try {
+    const raw = JSON.parse(line);
+    if (typeof raw !== "object" || raw === null) return void 0;
+    const value = raw;
+    if (typeof value.key !== "string" || typeof value.root !== "string" || !value.key || !value.root) return void 0;
+    return {
+      key: value.key,
+      root: value.root,
+      label: typeof value.label === "string" && value.label ? value.label : projectLabel(value.root),
+      ...typeof value.lastOpened === "string" ? { lastOpened: value.lastOpened } : {}
+    };
+  } catch {
+    return void 0;
+  }
+}
+function readRegistry(dataDir) {
+  let text = "";
+  try {
+    text = readFileSync(registryPath(dataDir), "utf8");
+  } catch {
+    return [];
+  }
+  const byKey = /* @__PURE__ */ new Map();
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    const entry = parseEntry(line);
+    if (entry) byKey.set(entry.key, entry);
+  }
+  return [...byKey.values()];
+}
+function registerProjectSync(dataDir, root) {
+  const normalized = normalizeRoot(root);
+  const key = projectKey(normalized);
+  const entry = {
+    key,
+    root: normalized,
+    label: projectLabel(normalized),
+    lastOpened: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  try {
+    const kept = readRegistry(dataDir).filter((item) => item.key !== key);
+    const lines = [...kept.map((item) => JSON.stringify(item)), JSON.stringify(entry)];
+    writeFileAtomicSync(registryPath(dataDir), `${lines.join("\n")}
+`);
+  } catch {
+  }
+  return entry;
+}
+
+// src/util/log.ts
+import { appendFile, mkdir, rename, rm, stat } from "node:fs/promises";
+import { dirname as dirname3 } from "node:path";
+var MAX_LOG_BYTES = 2 * 1024 * 1024;
+function createLogger(logPath, scope = "index") {
+  const debug = Boolean(process.env.ZCODE_CODE_INDEX_DEBUG);
+  let queue = Promise.resolve();
+  const write = (level, message, fields) => {
+    const line = `${JSON.stringify({ time: (/* @__PURE__ */ new Date()).toISOString(), level, scope, message, ...fields })}
+`;
+    if (debug) process.stderr.write(`[code-index:${level}] ${message}${fields ? ` ${JSON.stringify(fields)}` : ""}
+`);
+    if (!logPath) return;
+    queue = queue.then(async () => {
+      try {
+        const info2 = await stat(logPath).catch(() => void 0);
+        if (info2 && info2.size > MAX_LOG_BYTES) {
+          await rm(`${logPath}.1`, { force: true });
+          await rename(logPath, `${logPath}.1`);
+        }
+        await mkdir(dirname3(logPath), { recursive: true });
+        await appendFile(logPath, line, "utf8");
+      } catch {
+      }
+    });
+  };
+  return {
+    debug: (message, fields) => write("debug", message, fields),
+    info: (message, fields) => write("info", message, fields),
+    warn: (message, fields) => write("warn", message, fields),
+    error: (message, fields) => write("error", message, fields)
+  };
+}
+var noopLogger = {
+  debug: () => void 0,
+  info: () => void 0,
+  warn: () => void 0,
+  error: () => void 0
+};
+
+// src/mcp/hooks.ts
+import { existsSync } from "node:fs";
+import { join as join5 } from "node:path";
+
+// src/config/project-settings.ts
+import { readFileSync as readFileSync2 } from "node:fs";
+import { join as join3 } from "node:path";
+var SETTINGS_FILE = "settings.json";
+function settingsPath(dataDir) {
+  return join3(dataDir, SETTINGS_FILE);
+}
+function emptySettings() {
+  return { version: 1, projects: {}, zcodeProjects: {} };
+}
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function readToggleMap(value) {
+  const result = {};
+  if (!isRecord(value)) return result;
+  for (const [key, entry] of Object.entries(value)) {
+    if (!isRecord(entry) || typeof entry.enabled !== "boolean") continue;
+    result[key] = {
+      enabled: entry.enabled,
+      ...typeof entry.updatedAt === "string" ? { updatedAt: entry.updatedAt } : {}
+    };
+  }
+  return result;
+}
+function readSettings(dataDir) {
+  try {
+    const raw = JSON.parse(readFileSync2(settingsPath(dataDir), "utf8").replace(/^\uFEFF/, ""));
+    if (!isRecord(raw)) return emptySettings();
+    return {
+      version: 1,
+      projects: readToggleMap(raw.projects),
+      zcodeProjects: readToggleMap(raw.zcodeProjects)
+    };
+  } catch {
+    return emptySettings();
+  }
+}
+function projectEnabledFromSettings(settings, projectId, rootKeys) {
+  if (projectId) {
+    const direct = settings.zcodeProjects[projectId];
+    if (direct) return direct.enabled !== false;
+  }
+  const entries = rootKeys.map((key) => settings.projects[key]).filter((entry) => Boolean(entry));
+  if (entries.length > 0) return entries.every((entry) => entry.enabled !== false);
+  return true;
+}
+function isProjectEnabledFor(dataDir, projectId, rootKeys) {
+  if (!dataDir) return true;
+  return projectEnabledFromSettings(readSettings(dataDir), projectId, rootKeys);
+}
+
+// src/projects/zcode-projects.ts
+import { statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join as join4 } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+function zcodeProjectDbPath() {
+  const override = process.env.ZCODE_CODE_INDEX_PROJECT_DB?.trim();
+  if (override) return override;
+  return join4(homedir(), ".zcode", "v2", "tasks-index.sqlite");
+}
+var cache;
+function isRecord2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function readZcodeProjects(dbPath = zcodeProjectDbPath()) {
+  let info2;
+  try {
+    const stat3 = statSync(dbPath);
+    info2 = { mtimeMs: stat3.mtimeMs, size: stat3.size };
+  } catch {
+    return [];
+  }
+  if (cache && cache.path === dbPath && cache.mtimeMs === info2.mtimeMs && cache.size === info2.size) {
+    return cache.projects;
+  }
+  let db;
+  try {
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+    } catch {
+      db = new DatabaseSync(dbPath);
+    }
+    db.exec("PRAGMA busy_timeout = 500");
+    const rows = db.prepare(
+      `SELECT p.project_id, p.name, p.pinned, p.updated_at, p.deleted, r.root_path, r.is_primary, r.position
+         FROM projects p
+         LEFT JOIN project_roots r ON r.project_id = p.project_id
+         WHERE p.deleted = 0 AND p.host_id = 'local'
+         ORDER BY p.position, p.project_id, r.position, r.root_path`
+    ).all();
+    const byId = /* @__PURE__ */ new Map();
+    for (const row of rows) {
+      if (!isRecord2(row)) continue;
+      const id = String(row.project_id ?? "");
+      if (!id) continue;
+      let project = byId.get(id);
+      if (!project) {
+        project = {
+          id,
+          name: typeof row.name === "string" && row.name ? row.name : id,
+          roots: [],
+          updatedAt: Number(row.updated_at ?? 0) || 0,
+          pinned: Number(row.pinned ?? 0) === 1
+        };
+        byId.set(id, project);
+      }
+      const rootPath = typeof row.root_path === "string" ? row.root_path : "";
+      if (rootPath) {
+        project.roots.push({
+          rootPath: normalizeRoot(rootPath),
+          isPrimary: Number(row.is_primary ?? 0) === 1,
+          position: Number(row.position ?? 0) || 0
+        });
+      }
+    }
+    const projects = [...byId.values()];
+    cache = { path: dbPath, ...info2, projects };
+    return projects;
+  } catch {
+    return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {
+    }
+  }
+}
+function rootCompareKey(root) {
+  const normalized = toPosix(normalizeRoot(root)).replace(/\/+$/, "");
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+function findZcodeProjectByRoot(root, dbPath = zcodeProjectDbPath()) {
+  const target = rootCompareKey(root);
+  let best;
+  for (const project of readZcodeProjects(dbPath)) {
+    let score = 0;
+    for (const entry of project.roots) {
+      if (rootCompareKey(entry.rootPath) !== target) continue;
+      score = Math.max(score, entry.isPrimary ? 2 : 1);
+    }
+    if (score === 0) continue;
+    if (!best || score > best.score || score === best.score && project.updatedAt > best.project.updatedAt) {
+      best = { project, score };
+    }
+  }
+  return best?.project;
+}
+function orderedProjectRoots(project) {
+  const seen = /* @__PURE__ */ new Set();
+  return project.roots.slice().sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary) || a.position - b.position || a.rootPath.localeCompare(b.rootPath)).filter((entry) => {
+    const key = rootCompareKey(entry.rootPath);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).map((entry) => ({ root: normalizeRoot(entry.rootPath), isPrimary: entry.isPrimary }));
+}
+
+// src/projects/context.ts
+function resolveProjectForRoot(root, dataDir, options = {}) {
+  const normalized = normalizeRoot(root);
+  const project = findZcodeProjectByRoot(normalized, options.projectDbPath);
+  if (project) {
+    const ordered = orderedProjectRoots(project);
+    if (ordered.length > 0) {
+      const primary = ordered.find((entry) => entry.isPrimary)?.root ?? ordered[0].root;
+      const roots = [primary, ...ordered.map((entry) => entry.root).filter((entry) => entry !== primary)];
+      const rootKeys = roots.map((entry) => projectKey(entry));
+      return {
+        root: normalized,
+        rootKey: projectKey(normalized),
+        projectId: project.id,
+        name: project.name,
+        primaryRoot: primary,
+        roots,
+        // Index directories stay keyed by the primary source folder (matching the
+        // session working directory and existing 0.1/0.2 data); additional roots live
+        // in the same database as absolute paths.
+        indexKey: projectKey(primary),
+        enabled: isProjectEnabledFor(dataDir, project.id, rootKeys)
+      };
+    }
+  }
+  const rootKey = projectKey(normalized);
+  return {
+    root: normalized,
+    rootKey,
+    projectId: null,
+    name: projectLabel(normalized),
+    primaryRoot: null,
+    roots: [normalized],
+    indexKey: rootKey,
+    enabled: isProjectEnabledFor(dataDir, null, [rootKey])
+  };
+}
+function projectIndexSignature(resolved) {
+  return `${resolved.indexKey}
+${resolved.primaryRoot ?? ""}
+${resolved.roots.join("\n")}`;
+}
+
+// src/mcp/hooks.ts
+var PROMPT_TRIGGERS = /(定义|在哪(声明|定义|实现|用到)|谁(调用|使用|引用|实现|继承)|调用(链|关系|者|树|图|栈)|被谁调用|引用|实现类|子类|父类|继承|符号|跳转|大纲|函数结构|类结构|依赖关系|\b(definition|defined|declare[ds]?|where is|who calls?|callers?|callee|call[- ]?(chain|graph|hierarch|tree|stack)|references?|usages?|us(es|ed by)|implements|extends|subclass|inherit|symbol|outline|go to)\b)/i;
+var TOOL_POINTER = "Use the code-index tools (search_symbol, get_file_structure, get_symbol_at, find_references, analyze_calls, search_file) before grep or broad Explore sweeps whenever the question is about where a symbol is declared, what a file declares, or who calls/uses/extends what. Verify with Read before citing.";
+async function runHook(kind, streams, env = process.env) {
+  try {
+    const payload = await readJson(streams.stdin);
+    const cwd = typeof payload?.cwd === "string" && payload.cwd ? payload.cwd : env.ZCODE_PROJECT_DIR ?? env.CLAUDE_PROJECT_DIR ?? process.cwd();
+    const dataDir = env.ZCODE_PLUGIN_DATA ?? env.CLAUDE_PLUGIN_DATA;
+    const project = resolveProjectForRoot(cwd, dataDir);
+    const disabled = !project.enabled;
+    let context;
+    if (kind === "session-start") {
+      context = disabled ? disabledContext() : sessionContext(project, dataDir);
+    } else if (!disabled) {
+      const prompt = typeof payload?.prompt === "string" ? payload.prompt : "";
+      context = prompt && PROMPT_TRIGGERS.test(prompt) ? promptContext(project, dataDir) : void 0;
+    }
+    if (!context) return;
+    const hookEventName = kind === "session-start" ? "SessionStart" : "UserPromptSubmit";
+    streams.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: context } })}
+`);
+  } catch {
+  }
+}
+function disabledContext() {
+  return "[code-index] The code index is disabled for this workspace by the user (Index Manager in ZCode). Do not use code-index tools here; use normal grep, file search, Read or Explore instead.";
+}
+function indexReady(project, dataDir) {
+  return Boolean(dataDir && existsSync(join5(dataDir, "projects", project.indexKey, "index.sqlite")));
+}
+function sessionContext(project, dataDir) {
+  const ready = indexReady(project, dataDir);
+  const state = ready ? "The workspace code index is available (refreshing incrementally in the background; call index_status if unsure)." : "The workspace is being indexed in the background right now (first run on this project); index tools answer with partial results until filesPending reaches 0.";
+  return `[code-index] ${state} ${TOOL_POINTER}`;
+}
+function promptContext(project, dataDir) {
+  const ready = indexReady(project, dataDir);
+  const how = ready ? "Start with analyze_calls for call chains (incoming = who calls it, outgoing = what it calls), find_references for usages, search_symbol / get_symbol_at for definitions." : "The index for this workspace is still being built; query index_status first, then use analyze_calls / find_references / search_symbol once filesPending is low.";
+  return `[code-index] This question is about symbols or call relationships. ${how} Fall back to grep only when the index has no answer.`;
+}
+async function readJson(stdin) {
+  const chunks = [];
+  for await (const chunk2 of stdin) {
+    chunks.push(Buffer.isBuffer(chunk2) ? chunk2 : Buffer.from(String(chunk2)));
+    if (chunks.reduce((sum, buffer) => sum + buffer.length, 0) > 1048576) break;
+  }
+  const text = Buffer.concat(chunks).toString("utf8").trim();
+  if (!text) return void 0;
+  try {
+    const parsed = JSON.parse(text);
+    return typeof parsed === "object" && parsed !== null ? parsed : void 0;
+  } catch {
+    return void 0;
+  }
+}
+
+// src/mcp/runtime.ts
+import { join as join11 } from "node:path";
+
+// src/index/control.ts
+import { readFileSync as readFileSync3, rmSync as rmSync2 } from "node:fs";
+import { join as join6 } from "node:path";
+var CONTROL_FILE = "control.json";
+var INDEX_FILES = ["index.sqlite", "index.sqlite-wal", "index.sqlite-shm", "index.lock"];
+function controlPath(projectDir) {
+  return join6(projectDir, CONTROL_FILE);
+}
+function readControlCommand(projectDir) {
+  try {
+    const raw = JSON.parse(readFileSync3(controlPath(projectDir), "utf8").replace(/^\uFEFF/, ""));
+    if (typeof raw !== "object" || raw === null) return void 0;
+    const value = raw;
+    if (typeof value.id !== "string" || !value.id || value.action !== "delete") return void 0;
+    return { id: value.id, action: "delete", ts: typeof value.ts === "number" ? value.ts : 0 };
+  } catch {
+    return void 0;
+  }
+}
+function clearControlCommand(projectDir, id) {
+  if (id !== void 0) {
+    const current = readControlCommand(projectDir);
+    if (current && current.id !== id) return;
+  }
+  try {
+    rmSync2(controlPath(projectDir), { force: true });
+  } catch {
+  }
+}
+function deleteIndexFiles(projectDir) {
+  let firstError;
+  for (const name2 of INDEX_FILES) {
+    try {
+      rmSync2(join6(projectDir, name2), { force: true });
+    } catch (error62) {
+      if (!firstError) {
+        const code = error62.code;
+        firstError = `${name2}: ${code ?? (error62 instanceof Error ? error62.message : String(error62))}`;
+      }
+    }
+  }
+  return firstError ? { ok: false, error: firstError } : { ok: true };
+}
+
 // src/index/pipeline.ts
-import { closeSync, openSync, readFileSync, rmSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, openSync, readFileSync as readFileSync4, rmSync as rmSync3, statSync as statSync2, unlinkSync, writeSync } from "node:fs";
 import { mkdir as mkdir2 } from "node:fs/promises";
-import { dirname as dirname5, join as join5 } from "node:path";
+import { basename, dirname as dirname6, isAbsolute as isAbsolute2, join as join10 } from "node:path";
 
 // src/extract/runtime.ts
-import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync as existsSync2 } from "node:fs";
+import { dirname as dirname4, join as join7, resolve as resolve2 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // node_modules/web-tree-sitter/tree-sitter.js
@@ -40539,19 +41005,19 @@ var EXTRACTORS = [typescriptExtractor, tsxExtractor, javaExtractor, kotlinExtrac
 
 // src/extract/runtime.ts
 function resolveWasmLocation(override) {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const repo = resolve(here, "..", "..");
-  const pluginGrammars = join(repo, "plugins", "zcode-code-index", "grammars");
+  const here = dirname4(fileURLToPath(import.meta.url));
+  const repo = resolve2(here, "..", "..");
+  const pluginGrammars = join7(repo, "plugins", "zcode-code-index", "grammars");
   const candidates = [];
-  if (override) candidates.push({ coreWasm: join(override, "tree-sitter.wasm"), grammarDir: override });
-  candidates.push({ coreWasm: join(here, "grammars", "tree-sitter.wasm"), grammarDir: join(here, "grammars") });
-  candidates.push({ coreWasm: join(pluginGrammars, "tree-sitter.wasm"), grammarDir: pluginGrammars });
+  if (override) candidates.push({ coreWasm: join7(override, "tree-sitter.wasm"), grammarDir: override });
+  candidates.push({ coreWasm: join7(here, "grammars", "tree-sitter.wasm"), grammarDir: join7(here, "grammars") });
+  candidates.push({ coreWasm: join7(pluginGrammars, "tree-sitter.wasm"), grammarDir: pluginGrammars });
   candidates.push({
-    coreWasm: join(repo, "node_modules", "web-tree-sitter", "tree-sitter.wasm"),
-    grammarDir: join(repo, "node_modules", "tree-sitter-wasms", "out")
+    coreWasm: join7(repo, "node_modules", "web-tree-sitter", "tree-sitter.wasm"),
+    grammarDir: join7(repo, "node_modules", "tree-sitter-wasms", "out")
   });
   const usable = candidates.find(
-    (candidate) => existsSync(candidate.coreWasm) && existsSync(join(candidate.grammarDir, "tree-sitter-typescript.wasm"))
+    (candidate) => existsSync2(candidate.coreWasm) && existsSync2(join7(candidate.grammarDir, "tree-sitter-typescript.wasm"))
   );
   if (!usable) {
     throw new Error(
@@ -40563,7 +41029,7 @@ function resolveWasmLocation(override) {
 var parserInit;
 async function initParserModule(location) {
   parserInit ??= Parser.init({
-    locateFile: (file2, directory) => /\.wasm$/.test(file2) ? location.coreWasm : join(directory, file2)
+    locateFile: (file2, directory) => /\.wasm$/.test(file2) ? location.coreWasm : join7(directory, file2)
   });
   await parserInit;
 }
@@ -40582,7 +41048,7 @@ var ExtractRuntime = class _ExtractRuntime {
   async language(extractor) {
     let language = this.languages.get(extractor.grammarFile);
     if (!language) {
-      language = await Language.load(join(this.location.grammarDir, extractor.grammarFile));
+      language = await Language.load(join7(this.location.grammarDir, extractor.grammarFile));
       this.languages.set(extractor.grammarFile, language);
     }
     return language;
@@ -40616,7 +41082,7 @@ function extractorFor(filePath) {
 }
 
 // src/index/store.ts
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
 var INDEX_VERSION = "1";
 var SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -40687,7 +41153,7 @@ CREATE TABLE IF NOT EXISTS imports (
 var IndexStore = class {
   db;
   constructor(path) {
-    this.db = new DatabaseSync(path);
+    this.db = new DatabaseSync2(path);
     this.db.exec("PRAGMA busy_timeout = 5000");
     this.db.exec("PRAGMA journal_mode = WAL");
     this.db.exec("PRAGMA synchronous = NORMAL");
@@ -41027,33 +41493,8 @@ function toStamp(row) {
 
 // src/index/file-set.ts
 import { execFile } from "node:child_process";
-import { readdir, stat } from "node:fs/promises";
-import { join as join3 } from "node:path";
-
-// src/util/paths.ts
-import { createHash } from "node:crypto";
-import { dirname as dirname2, isAbsolute, join as join2, relative, resolve as resolve2, sep } from "node:path";
-function normalizeRoot(root) {
-  return resolve2(root);
-}
-function toPosix(path) {
-  return sep === "\\" ? path.split(sep).join("/") : path;
-}
-function toProjectPath(root, target) {
-  const absolute = isAbsolute(target) ? target : join2(root, target);
-  const relativePath = relative(root, absolute);
-  return toPosix(relativePath);
-}
-function projectKey(root) {
-  const canonical = toPosix(normalizeRoot(root));
-  return createHash("sha256").update(process.platform === "win32" ? canonical.toLowerCase() : canonical).digest("hex").slice(0, 16);
-}
-function projectLabel(root) {
-  const name2 = toPosix(normalizeRoot(root)).split("/").filter(Boolean).at(-1) ?? "project";
-  return `${name2}-${projectKey(root).slice(0, 6)}`;
-}
-
-// src/index/file-set.ts
+import { readdir, stat as stat2 } from "node:fs/promises";
+import { join as join8 } from "node:path";
 var DEFAULT_WALK_IGNORES = /* @__PURE__ */ new Set([
   ".git",
   ".hg",
@@ -41099,9 +41540,9 @@ async function scanFileSet(options) {
   const statOne = async () => {
     while (cursor < candidates.length) {
       const path = candidates[cursor++];
-      const absPath = join3(options.root, path);
+      const absPath = join8(options.root, path);
       try {
-        const info2 = await stat(absPath);
+        const info2 = await stat2(absPath);
         if (!info2.isFile()) continue;
         if (info2.size > options.maxFileSizeBytes) {
           tooLarge++;
@@ -41135,7 +41576,7 @@ async function listThroughGit(root) {
 async function walk(root, ignores, prefix) {
   let entries;
   try {
-    entries = await readdir(join3(root, ...prefix), { withFileTypes: true });
+    entries = await readdir(join8(root, ...prefix), { withFileTypes: true });
   } catch {
     return [];
   }
@@ -41154,8 +41595,8 @@ async function walk(root, ignores, prefix) {
 }
 
 // src/index/pool.ts
-import { existsSync as existsSync2 } from "node:fs";
-import { dirname as dirname3, join as join4 } from "node:path";
+import { existsSync as existsSync3 } from "node:fs";
+import { dirname as dirname5, join as join9 } from "node:path";
 import { availableParallelism } from "node:os";
 import { Worker } from "node:worker_threads";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
@@ -41242,7 +41683,7 @@ var WorkerPool = class _WorkerPool {
     return Math.max(1, Math.min(8, availableParallelism() - 1));
   }
   static workerPathBeside(metaUrl) {
-    return join4(dirname3(fileURLToPath2(metaUrl)), "index-worker.mjs");
+    return join9(dirname5(fileURLToPath2(metaUrl)), "index-worker.mjs");
   }
   get inline() {
     return this.mode === "inline";
@@ -41253,7 +41694,7 @@ var WorkerPool = class _WorkerPool {
   }
   async start() {
     this.startedFlag = true;
-    if (!existsSync2(this.workerPath)) {
+    if (!existsSync3(this.workerPath)) {
       this.mode = "inline";
       return;
     }
@@ -41381,46 +41822,6 @@ function describe4(error62) {
   return error62 instanceof Error ? error62.message : String(error62);
 }
 
-// src/util/log.ts
-import { appendFile, mkdir, rename, rm, stat as stat2 } from "node:fs/promises";
-import { dirname as dirname4 } from "node:path";
-var MAX_LOG_BYTES = 2 * 1024 * 1024;
-function createLogger(logPath, scope = "index") {
-  const debug = Boolean(process.env.ZCODE_CODE_INDEX_DEBUG);
-  let queue = Promise.resolve();
-  const write = (level, message, fields) => {
-    const line = `${JSON.stringify({ time: (/* @__PURE__ */ new Date()).toISOString(), level, scope, message, ...fields })}
-`;
-    if (debug) process.stderr.write(`[code-index:${level}] ${message}${fields ? ` ${JSON.stringify(fields)}` : ""}
-`);
-    if (!logPath) return;
-    queue = queue.then(async () => {
-      try {
-        const info2 = await stat2(logPath).catch(() => void 0);
-        if (info2 && info2.size > MAX_LOG_BYTES) {
-          await rm(`${logPath}.1`, { force: true });
-          await rename(logPath, `${logPath}.1`);
-        }
-        await mkdir(dirname4(logPath), { recursive: true });
-        await appendFile(logPath, line, "utf8");
-      } catch {
-      }
-    });
-  };
-  return {
-    debug: (message, fields) => write("debug", message, fields),
-    info: (message, fields) => write("info", message, fields),
-    warn: (message, fields) => write("warn", message, fields),
-    error: (message, fields) => write("error", message, fields)
-  };
-}
-var noopLogger = {
-  debug: () => void 0,
-  info: () => void 0,
-  warn: () => void 0,
-  error: () => void 0
-};
-
 // src/index/pipeline.ts
 var DEFAULT_MAX_FILE_BYTES = 25e5;
 var DEFAULT_RESCAN_INTERVAL_MS = 2e4;
@@ -41432,6 +41833,9 @@ var MAX_ROUNDS = 20;
 var IndexPipeline = class _IndexPipeline {
   store;
   root;
+  roots;
+  multiRoot;
+  labelRoots;
   lockPath;
   maxFileSizeBytes;
   rescanIntervalMs;
@@ -41451,7 +41855,10 @@ var IndexPipeline = class _IndexPipeline {
   closed = false;
   fatalError = null;
   constructor(options) {
-    this.root = options.root;
+    this.root = normalizeRoot(options.root);
+    this.roots = uniqueRoots([this.root, ...options.extraRoots ?? []]);
+    this.multiRoot = this.roots.length > 1;
+    this.labelRoots = buildLabelRoots(this.roots);
     this.lockPath = options.lockPath;
     this.maxFileSizeBytes = options.maxFileSizeBytes ?? DEFAULT_MAX_FILE_BYTES;
     this.rescanIntervalMs = options.rescanIntervalMs ?? DEFAULT_RESCAN_INTERVAL_MS;
@@ -41463,7 +41870,7 @@ var IndexPipeline = class _IndexPipeline {
     this.indexedAt = Number(this.store.getMeta("indexed_at")) || null;
   }
   static async open(options) {
-    await mkdir2(dirname5(options.storePath), { recursive: true });
+    await mkdir2(dirname6(options.storePath), { recursive: true });
     const pipeline = new _IndexPipeline(options);
     const storedVersion = pipeline.store.getMeta("index_version");
     if (storedVersion !== INDEX_VERSION) {
@@ -41476,7 +41883,8 @@ var IndexPipeline = class _IndexPipeline {
       if (retried > 0) pipeline.log.info("retrying files that failed in an earlier run", { count: retried });
       pipeline.loadCounters();
     }
-    pipeline.store.setMeta("project_root", options.root);
+    pipeline.store.setMeta("project_root", pipeline.root);
+    pipeline.store.setMeta("project_roots", JSON.stringify(pipeline.roots));
     pipeline.scheduleScan();
     return pipeline;
   }
@@ -41484,6 +41892,7 @@ var IndexPipeline = class _IndexPipeline {
     return {
       state: this.fatalError ? "error" : this.scanning ? "scanning" : this.indexing ? "indexing" : "ready",
       projectRoot: this.root,
+      projectRoots: [...this.roots],
       indexVersion: INDEX_VERSION,
       filesDiscovered: this.scan?.files.length ?? this.counters.files,
       filesIndexed: this.counters.indexed,
@@ -41506,11 +41915,69 @@ var IndexPipeline = class _IndexPipeline {
     if (!this.scan) return [];
     return [...this.scan.files.map((file2) => file2.path), ...this.scan.others].sort();
   }
+  /** Every source folder this pipeline covers, primary first. */
+  get rootPaths() {
+    return [...this.roots];
+  }
+  get isMultiRoot() {
+    return this.multiRoot;
+  }
+  /**
+   * Converts a caller-supplied path into the stored key: absolute paths stay
+   * absolute for multi-root projects, while single-root projects keep the
+   * historical project-relative form. Relative inputs resolve against the primary
+   * root or a unique `<source folder name>/...` label.
+   */
+  normalizeFilePath(input2) {
+    const raw = input2.trim();
+    if (!raw) return "";
+    const withoutDot = raw.replace(/^\.\//, "");
+    if (isAbsolutePath(withoutDot)) {
+      const normalized = normalizeRoot(withoutDot);
+      if (!this.multiRoot) return toProjectPath(this.root, normalized).replace(/^\.\//, "");
+      return toPosix(normalized);
+    }
+    if (!this.multiRoot) return toProjectPath(this.root, withoutDot).replace(/^\.\//, "");
+    const segments = toPosix(withoutDot).split("/");
+    const labelRoot = this.labelRoots.get(labelKey(segments[0] ?? ""));
+    if (labelRoot) return toPosix(join10(labelRoot, ...segments.slice(1)));
+    return toPosix(join10(this.root, ...segments));
+  }
+  /** Expands a `paths` filter into stored-key prefixes (relative filters apply to every source folder). */
+  expandPathPrefixes(paths) {
+    const result = [];
+    for (const raw of paths) {
+      const trimmed = raw.trim().replace(/^\.\//, "").replace(/\/+$/, "");
+      if (!trimmed) continue;
+      if (isAbsolutePath(trimmed)) {
+        const normalized = normalizeRoot(trimmed);
+        result.push((this.multiRoot ? toPosix(normalized) : toProjectPath(this.root, normalized)).replace(/\/+$/, ""));
+        continue;
+      }
+      if (!this.multiRoot) {
+        result.push(toProjectPath(this.root, trimmed).replace(/\/+$/, ""));
+        continue;
+      }
+      const segments = toPosix(trimmed).split("/");
+      const labelRoot = this.labelRoots.get(labelKey(segments[0] ?? ""));
+      if (labelRoot) {
+        result.push(toPosix(join10(labelRoot, ...segments.slice(1))).replace(/\/+$/, ""));
+        continue;
+      }
+      for (const root of this.roots) result.push(toPosix(join10(root, ...segments)).replace(/\/+$/, ""));
+    }
+    return result;
+  }
+  absolutePathOf(stored) {
+    if (this.multiRoot || isAbsolutePath(stored)) return stored;
+    return join10(this.root, stored);
+  }
   /** Paths the next queries depend on jump the indexing queue; their stamps are checked right away. */
   prioritize(paths) {
     const changed = [];
     for (const path of paths) {
-      const relative2 = toProjectPath(this.root, path);
+      const relative2 = this.normalizeFilePath(path);
+      if (!relative2) continue;
       if (!this.priority.includes(relative2)) this.priority.push(relative2);
       const entry = this.changedOnDisk(relative2);
       if (entry) changed.push(entry);
@@ -41535,9 +42002,10 @@ var IndexPipeline = class _IndexPipeline {
   changedOnDisk(relative2) {
     const extractor = extractorFor(relative2);
     if (!extractor) return void 0;
+    const absPath = this.absolutePathOf(relative2);
     let info2;
     try {
-      info2 = statSync(join5(this.root, relative2));
+      info2 = statSync2(absPath);
     } catch {
       return void 0;
     }
@@ -41545,7 +42013,7 @@ var IndexPipeline = class _IndexPipeline {
     const stamp = this.store.fileStamp(relative2);
     const mtimeMs = Math.trunc(info2.mtimeMs);
     if (stamp && stamp.lang === extractor.lang && stamp.size === info2.size && stamp.mtimeMs === mtimeMs) return void 0;
-    return { file: { path: relative2, absPath: join5(this.root, relative2), lang: extractor.lang, size: info2.size, mtimeMs }, stamp };
+    return { file: { path: relative2, absPath, lang: extractor.lang, size: info2.size, mtimeMs }, stamp };
   }
   /**
    * Brings the index up to date the way IDEs do before answering a query: a scan
@@ -41561,6 +42029,24 @@ var IndexPipeline = class _IndexPipeline {
       await this.waitUntilComplete(Math.max(0, maxWaitMs - (Date.now() - started)));
     }
     return this.status();
+  }
+  /**
+   * Forces a scan right now (ignoring the rescan interval) and kicks indexing.
+   * Resolves once the scan pass completed; indexing may still be running.
+   */
+  async rescanNow() {
+    if (this.closed) return;
+    this.scannedAt = null;
+    if (this.scanning) await this.scanning;
+    if (this.closed) return;
+    this.scheduleScan();
+    if (this.scanning) await this.scanning;
+    this.pump();
+  }
+  /** Retries queued work when no indexing run is active (e.g. another process just released the lock). */
+  pump() {
+    if (this.closed || this.fatalError) return;
+    if (this.store.pendingCount() > 0) this.scheduleIndexing();
   }
   /** Scans are due every `rescanIntervalMs`; while a long index runs they are spaced out (both share this thread). */
   scanDue() {
@@ -41618,7 +42104,10 @@ var IndexPipeline = class _IndexPipeline {
   }
   async doScan() {
     const started = Date.now();
-    const scan = await scanFileSet({ root: this.root, maxFileSizeBytes: this.maxFileSizeBytes, exclude: this.exclude });
+    const scans = await Promise.all(
+      this.roots.map((root) => scanFileSet({ root, maxFileSizeBytes: this.maxFileSizeBytes, exclude: this.exclude }))
+    );
+    const scan = mergeScans(scans, this.roots, this.multiRoot, started);
     this.scan = scan;
     this.scannedAt = Date.now();
     const stamps = this.store.fileStamps();
@@ -41699,7 +42188,7 @@ var IndexPipeline = class _IndexPipeline {
       const submit = () => {
         const batch = batches[next++];
         if (!batch) return;
-        const task = batch.map((file2) => ({ fileId: file2.fileId, absPath: join5(this.root, file2.path), lang: file2.lang }));
+        const task = batch.map((file2) => ({ fileId: file2.fileId, absPath: this.absolutePathOf(file2.path), lang: file2.lang }));
         const promise2 = this.pool.run(task).then((result) => {
           timing.ipcMs += result.ipcMs ?? 0;
           const appliedAt = performance.now();
@@ -41812,14 +42301,14 @@ var IndexPipeline = class _IndexPipeline {
     if (!this.lockHeld) return;
     this.lockHeld = false;
     try {
-      rmSync(this.lockPath, { force: true });
+      rmSync3(this.lockPath, { force: true });
     } catch {
     }
   }
 };
 function readOwner(path) {
   try {
-    const [pid, time3] = readFileSync(path, "utf8").trim().split(/\s+/);
+    const [pid, time3] = readFileSync4(path, "utf8").trim().split(/\s+/);
     return { pid: Number(pid), time: Number(time3) };
   } catch {
     return void 0;
@@ -41847,59 +42336,228 @@ function sleep2(ms) {
 function describe5(error62) {
   return error62 instanceof Error ? error62.message : String(error62);
 }
-
-// src/mcp/hooks.ts
-import { existsSync as existsSync3 } from "node:fs";
-import { join as join6 } from "node:path";
-var PROMPT_TRIGGERS = /(定义|在哪(声明|定义|实现|用到)|谁(调用|使用|引用|实现|继承)|调用(链|关系|者|树|图|栈)|被谁调用|引用|实现类|子类|父类|继承|符号|跳转|大纲|函数结构|类结构|依赖关系|\b(definition|defined|declare[ds]?|where is|who calls?|callers?|callee|call[- ]?(chain|graph|hierarch|tree|stack)|references?|usages?|us(es|ed by)|implements|extends|subclass|inherit|symbol|outline|go to)\b)/i;
-var TOOL_POINTER = "Use the code-index tools (search_symbol, get_file_structure, get_symbol_at, find_references, analyze_calls, search_file) before grep or broad Explore sweeps whenever the question is about where a symbol is declared, what a file declares, or who calls/uses/extends what. Verify with Read before citing.";
-async function runHook(kind, streams, env = process.env) {
-  try {
-    const payload = await readJson(streams.stdin);
-    const cwd = typeof payload?.cwd === "string" && payload.cwd ? payload.cwd : env.ZCODE_PROJECT_DIR ?? env.CLAUDE_PROJECT_DIR ?? process.cwd();
-    const dataDir = env.ZCODE_PLUGIN_DATA ?? env.CLAUDE_PLUGIN_DATA;
-    let context;
-    if (kind === "session-start") {
-      context = sessionContext(cwd, dataDir);
-    } else {
-      const prompt = typeof payload?.prompt === "string" ? payload.prompt : "";
-      context = prompt && PROMPT_TRIGGERS.test(prompt) ? promptContext(cwd, dataDir) : void 0;
+function isAbsolutePath(path) {
+  return isAbsolute2(path) || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+}
+function labelKey(name2) {
+  return process.platform === "win32" ? name2.toLowerCase() : name2;
+}
+function uniqueRoots(candidates) {
+  const roots = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const candidate of candidates) {
+    const normalized = normalizeRoot(candidate);
+    const key = labelKey(toPosix(normalized).replace(/\/+$/, ""));
+    if (seen.has(key)) continue;
+    seen.add(key);
+    roots.push(normalized);
+  }
+  return roots;
+}
+function buildLabelRoots(roots) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const root of roots) {
+    const key = labelKey(basename(root));
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const map2 = /* @__PURE__ */ new Map();
+  for (const root of roots) {
+    const key = labelKey(basename(root));
+    if (counts.get(key) === 1) map2.set(key, root);
+  }
+  return map2;
+}
+function mergeScans(scans, roots, multiRoot, started) {
+  const files = [];
+  const others = [];
+  const seenFiles = /* @__PURE__ */ new Set();
+  const seenOthers = /* @__PURE__ */ new Set();
+  let tooLarge = 0;
+  let viaGit = false;
+  for (let index = 0; index < scans.length; index++) {
+    const result = scans[index];
+    const root = roots[index];
+    tooLarge += result.tooLarge;
+    if (result.via === "git") viaGit = true;
+    for (const file2 of result.files) {
+      const stored = multiRoot ? toPosix(file2.absPath) : file2.path;
+      if (seenFiles.has(stored)) continue;
+      seenFiles.add(stored);
+      files.push({ ...file2, path: stored });
     }
-    if (!context) return;
-    const hookEventName = kind === "session-start" ? "SessionStart" : "UserPromptSubmit";
-    streams.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: context } })}
-`);
-  } catch {
+    for (const other of result.others) {
+      const stored = multiRoot ? toPosix(join10(root, other)) : other;
+      if (seenFiles.has(stored) || seenOthers.has(stored)) continue;
+      seenOthers.add(stored);
+      others.push(stored);
+    }
   }
+  files.sort((a, b) => a.path.localeCompare(b.path));
+  others.sort();
+  return { files, others, tooLarge, via: viaGit ? "git" : "walk", durationMs: Date.now() - started };
 }
-function sessionContext(cwd, dataDir) {
-  const ready = dataDir ? existsSync3(join6(dataDir, "projects", projectKey(cwd), "index.sqlite")) : false;
-  const state = ready ? "The workspace code index is available (refreshing incrementally in the background; call index_status if unsure)." : "The workspace is being indexed in the background right now (first run on this project); index tools answer with partial results until filesPending reaches 0.";
-  return `[code-index] ${state} ${TOOL_POINTER}`;
-}
-function promptContext(cwd, dataDir) {
-  const ready = dataDir ? existsSync3(join6(dataDir, "projects", projectKey(cwd), "index.sqlite")) : false;
-  const how = ready ? "Start with analyze_calls for call chains (incoming = who calls it, outgoing = what it calls), find_references for usages, search_symbol / get_symbol_at for definitions." : "The index for this workspace is still being built; query index_status first, then use analyze_calls / find_references / search_symbol once filesPending is low.";
-  return `[code-index] This question is about symbols or call relationships. ${how} Fall back to grep only when the index has no answer.`;
-}
-async function readJson(stdin) {
-  const chunks = [];
-  for await (const chunk2 of stdin) {
-    chunks.push(Buffer.isBuffer(chunk2) ? chunk2 : Buffer.from(String(chunk2)));
-    if (chunks.reduce((sum, buffer) => sum + buffer.length, 0) > 1048576) break;
+
+// src/mcp/runtime.ts
+var MAINTAIN_INTERVAL_MS = 2e3;
+var ProjectRuntime = class {
+  constructor(root, dataDir, log, options = {}) {
+    this.root = root;
+    this.dataDir = dataDir;
+    this.log = log;
+    this.options = options;
+    this.resolution = this.resolve();
   }
-  const text = Buffer.concat(chunks).toString("utf8").trim();
-  if (!text) return void 0;
-  try {
-    const parsed = JSON.parse(text);
-    return typeof parsed === "object" && parsed !== null ? parsed : void 0;
-  } catch {
-    return void 0;
+  root;
+  dataDir;
+  log;
+  options;
+  resolution;
+  pipeline = null;
+  pipelineConfig = null;
+  opening = null;
+  queue = Promise.resolve();
+  timer = null;
+  disposed = false;
+  handledControlId = null;
+  /** Directory holding this project's index (changes if ZCode project roots/primary change). */
+  get projectDir() {
+    return join11(this.dataDir, "projects", this.resolution.indexKey);
   }
+  get projectResolution() {
+    return this.resolution;
+  }
+  /** Periodically picks up setting changes, project-root edits and delete requests. */
+  startWatching() {
+    if (this.timer || this.disposed) return;
+    this.timer = setInterval(() => {
+      void this.maintain();
+    }, MAINTAIN_INTERVAL_MS);
+    this.timer.unref?.();
+  }
+  isEnabled() {
+    return this.resolve().enabled;
+  }
+  /** Returns the open pipeline when indexing is enabled for this project, else null. */
+  pipelineForTool() {
+    return this.serialize(async () => {
+      const resolved = this.resolve();
+      this.resolution = resolved;
+      await this.applyControl(resolved);
+      if (!resolved.enabled) {
+        await this.closePipeline();
+        return null;
+      }
+      if (this.pipeline && this.pipelineConfig !== projectIndexSignature(resolved)) {
+        await this.closePipeline();
+      }
+      return this.openPipeline(resolved);
+    });
+  }
+  /** Runs maintenance work (safe to call repeatedly, used by the timer and tests). */
+  async maintain() {
+    if (this.disposed) return;
+    try {
+      await this.serialize(async () => {
+        const resolved = this.resolve();
+        this.resolution = resolved;
+        await this.applyControl(resolved);
+        if (!resolved.enabled) {
+          await this.closePipeline();
+        } else if (this.pipeline && this.pipelineConfig !== projectIndexSignature(resolved)) {
+          await this.closePipeline();
+        }
+      });
+    } catch (error62) {
+      this.log.warn("runtime maintenance failed", { error: describe6(error62) });
+    }
+  }
+  async dispose() {
+    this.disposed = true;
+    this.stopTimer();
+    await this.serialize(() => this.closePipeline());
+  }
+  disposeSync() {
+    this.disposed = true;
+    this.stopTimer();
+    try {
+      this.pipeline?.disposeSync();
+    } catch {
+    }
+    this.pipeline = null;
+    this.pipelineConfig = null;
+  }
+  resolve() {
+    return resolveProjectForRoot(this.root, this.dataDir, { projectDbPath: this.options.projectDbPath });
+  }
+  stopTimer() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+  serialize(work) {
+    const run2 = this.queue.then(work, work);
+    this.queue = run2.then(
+      () => void 0,
+      () => void 0
+    );
+    return run2;
+  }
+  openPipeline(resolved) {
+    if (this.pipeline) return Promise.resolve(this.pipeline);
+    if (this.opening) return this.opening;
+    const projectDir = join11(this.dataDir, "projects", resolved.indexKey);
+    const primary = normalizeRoot(resolved.primaryRoot ?? this.root);
+    const extraRoots = resolved.roots.map((entry) => normalizeRoot(entry)).filter((entry) => entry !== primary);
+    const signature = projectIndexSignature(resolved);
+    const storePath = join11(projectDir, "index.sqlite");
+    const lockPath = join11(projectDir, "index.lock");
+    this.opening = IndexPipeline.open({ root: primary, extraRoots, storePath, lockPath, log: this.log }).then((pipeline) => {
+      this.pipeline = pipeline;
+      this.pipelineConfig = signature;
+      return pipeline;
+    }).finally(() => {
+      this.opening = null;
+    });
+    return this.opening;
+  }
+  async closePipeline() {
+    if (this.opening) {
+      await this.opening.catch(() => void 0);
+    }
+    const pipeline = this.pipeline;
+    this.pipeline = null;
+    this.pipelineConfig = null;
+    if (!pipeline) return;
+    try {
+      await pipeline.close();
+    } catch (error62) {
+      this.log.warn("closing pipeline failed", { error: describe6(error62) });
+      try {
+        pipeline.disposeSync();
+      } catch {
+      }
+    }
+  }
+  async applyControl(resolved) {
+    const projectDir = join11(this.dataDir, "projects", resolved.indexKey);
+    const command = readControlCommand(projectDir);
+    if (!command || command.id === this.handledControlId) return;
+    this.log.info("applying index control request", { id: command.id, action: command.action });
+    await this.closePipeline();
+    const result = deleteIndexFiles(projectDir);
+    if (!result.ok) {
+      this.log.warn("control request could not remove every index file", { error: result.error });
+      return;
+    }
+    clearControlCommand(projectDir, command.id);
+    this.handledControlId = command.id;
+  }
+};
+function describe6(error62) {
+  return error62 instanceof Error ? error62.message : String(error62);
 }
 
 // src/query/resolve.ts
-import { dirname as dirname6, posix } from "node:path";
+import { dirname as dirname7, posix } from "node:path";
 var CALLABLE = /* @__PURE__ */ new Set(["function", "method", "constructor"]);
 var TYPE_LIKE = /* @__PURE__ */ new Set(["class", "interface", "struct", "record", "enum", "annotation", "trait", "type", "type_alias", "namespace", "object"]);
 var VALUE_LIKE = /* @__PURE__ */ new Set(["variable", "constant", "property", "field", "function", "class", "enum", "object", "struct", "record", "interface"]);
@@ -41945,8 +42603,8 @@ function rankScore(symbol2, locator) {
   if (locator.line !== void 0) score += rangeCovers(symbol2, locator.line) ? 6 : -2;
   return score - symbol2.qualifiedName.length / 1e3;
 }
-function contextFor(store, fileId, cache) {
-  const cached2 = cache?.get(fileId);
+function contextFor(store, fileId, cache2) {
+  const cached2 = cache2?.get(fileId);
   if (cached2) return cached2;
   const info2 = store.fileInfo(fileId);
   const context = {
@@ -41956,7 +42614,7 @@ function contextFor(store, fileId, cache) {
     lang: info2?.lang ?? "",
     imports: store.importsOfFile(fileId)
   };
-  cache?.set(fileId, context);
+  cache2?.set(fileId, context);
   return context;
 }
 function kindsForRef(kind) {
@@ -41981,11 +42639,11 @@ function kindsForSymbol(kind) {
   if (TYPE_LIKE.has(kind)) return ["new", "extends", "implements", "annotation", "value"];
   return ["value", "call"];
 }
-function resolveRef2(store, ref, context, cache) {
+function resolveRef2(store, ref, context, cache2) {
   const kinds = kindsForRef(ref.kind);
   let candidates = store.symbolsByNameLower(ref.name.toLowerCase());
   if (kinds) candidates = candidates.filter((symbol2) => kinds.has(symbol2.kind));
-  const scored = candidates.map((candidate) => ({ candidate, score: scoreCandidate(store, ref, candidate, context, cache) })).sort((a, b) => b.score - a.score || a.candidate.qualifiedName.localeCompare(b.candidate.qualifiedName));
+  const scored = candidates.map((candidate) => ({ candidate, score: scoreCandidate(store, ref, candidate, context, cache2) })).sort((a, b) => b.score - a.score || a.candidate.qualifiedName.localeCompare(b.candidate.qualifiedName));
   return scored.map((entry, index) => ({ ...entry, confidence: confidenceAt(scored, index) }));
 }
 function confidenceAt(scored, index) {
@@ -41994,7 +42652,7 @@ function confidenceAt(scored, index) {
   if (rival === -Infinity) return "high";
   return mine - rival >= 3 ? "high" : mine - rival >= 0.5 ? "medium" : "low";
 }
-function scoreCandidate(store, ref, candidate, context, cache) {
+function scoreCandidate(store, ref, candidate, context, cache2) {
   const sameFile = candidate.fileId === ref.fileId;
   let score = sameFile ? 8 : 0;
   const receiver = ref.receiver;
@@ -42007,10 +42665,10 @@ function scoreCandidate(store, ref, candidate, context, cache) {
     if (candidate.kind === "function" || candidate.kind === "constructor") score += 1;
     if (candidate.kind === "method" && candidate.modifiers.includes("static")) score += 0.5;
   }
-  return score + visibilityScore(store, ref, candidate, context, cache);
+  return score + visibilityScore(store, ref, candidate, context, cache2);
 }
-function visibilityScore(store, ref, candidate, context, cache) {
-  const candidateContext = contextFor(store, candidate.fileId, cache);
+function visibilityScore(store, ref, candidate, context, cache2) {
+  const candidateContext = contextFor(store, candidate.fileId, cache2);
   const sameFile = candidate.fileId === ref.fileId;
   if (context.lang === "java" || context.lang === "kotlin") {
     if (context.package !== "" && context.package === candidateContext.package) return sameFile ? 0 : 3;
@@ -42021,14 +42679,14 @@ function visibilityScore(store, ref, candidate, context, cache) {
     return imported ? 3 : -100;
   }
   if (context.lang === "go") {
-    if (dirname6(context.file) === dirname6(candidateContext.file)) return sameFile ? 0 : 2;
+    if (dirname7(context.file) === dirname7(candidateContext.file)) return sameFile ? 0 : 2;
     const pkg = candidateContext.package;
     const imported = context.imports.some((imp) => imp.items.includes(pkg) || lastSegment(imp.module) === pkg);
     if (!imported) return -100;
     return /^[A-Z]/.test(candidate.name) || candidate.kind === "method" ? 3 : -100;
   }
   let score = 0;
-  if (!sameFile && dirname6(context.file) === dirname6(candidateContext.file)) score += 2;
+  if (!sameFile && dirname7(context.file) === dirname7(candidateContext.file)) score += 2;
   for (const imp of context.imports) {
     if (matchesModulePath(context, candidateContext, imp.module)) {
       if (imp.items.includes("*")) return score + 5;
@@ -42040,7 +42698,7 @@ function visibilityScore(store, ref, candidate, context, cache) {
 }
 function matchesModulePath(context, candidateContext, module2) {
   if (module2.startsWith(".")) {
-    const base = posix.normalize(posix.join(dirname6(context.file), module2));
+    const base = posix.normalize(posix.join(dirname7(context.file), module2));
     return withExtensions(base).includes(candidateContext.file) || ["/index.ts", "/index.tsx", "/index.js", "/index.jsx"].some((index) => `${base}${index}` === candidateContext.file);
   }
   const fileSegments = candidateContext.file.split("/").filter(Boolean);
@@ -42207,6 +42865,7 @@ function indexSummary(status) {
     stale: status.scanAgeMs !== null && status.scanAgeMs > 12e4
   };
   if (status.indexing) summary.progress = { done: status.indexing.done, total: status.indexing.total, filesPerSecond: status.indexing.filesPerSecond };
+  if (status.projectRoots.length > 1) summary.roots = status.projectRoots;
   return summary;
 }
 function symbolHit(symbol2) {
@@ -42227,10 +42886,10 @@ function symbolHit(symbol2) {
   return hit;
 }
 function normalizeRelative(ctx, path) {
-  return toProjectPath(ctx.projectRoot, path).replace(/^\.\//, "");
+  return ctx.pipeline.normalizeFilePath(path);
 }
 function normalizePrefixes(ctx, paths) {
-  return (paths ?? []).map((path) => normalizeRelative(ctx, path).replace(/\/+$/, "")).filter(Boolean);
+  return ctx.pipeline.expandPathPrefixes(paths ?? []).filter(Boolean);
 }
 function withinPrefixes(file2, prefixes) {
   if (prefixes.length === 0) return true;
@@ -42241,6 +42900,7 @@ async function indexStatus(ctx) {
   const files = ctx.pipeline.listFiles();
   return {
     projectRoot: ctx.projectRoot,
+    roots: status.projectRoots,
     indexVersion: status.indexVersion,
     state: status.state,
     filesDiscovered: status.filesDiscovered,
@@ -42507,7 +43167,7 @@ function clamp(value, min, max) {
 }
 
 // src/mcp/main.ts
-var VERSION = true ? "0.1.0" : "0.1.0-dev";
+var VERSION = true ? "0.3.0" : "0.1.0-dev";
 async function main() {
   const args2 = process.argv.slice(2);
   if (args2[0] === "hook") {
@@ -42523,28 +43183,39 @@ async function main() {
 }
 async function serve() {
   const root = normalizeRoot(process.env.ZCODE_PROJECT_DIR ?? process.env.CLAUDE_PROJECT_DIR ?? process.cwd());
-  const dataDir = process.env.ZCODE_PLUGIN_DATA ?? process.env.CLAUDE_PLUGIN_DATA ?? join7(homedir(), ".zcode-code-index");
+  const dataDir = process.env.ZCODE_PLUGIN_DATA ?? process.env.CLAUDE_PLUGIN_DATA ?? join12(homedir2(), ".zcode-code-index");
   await mkdir3(dataDir, { recursive: true });
-  const log = createLogger(join7(dataDir, "logs", "index.log"), `${projectLabel(root)}`);
-  const projectDir = join7(dataDir, "projects", projectKey(root));
-  await mkdir3(projectDir, { recursive: true });
-  await registerProject(dataDir, root);
-  const pipeline = await IndexPipeline.open({ root, storePath: join7(projectDir, "index.sqlite"), lockPath: join7(projectDir, "index.lock"), log });
-  process.once("exit", () => pipeline.disposeSync());
+  const log = createLogger(join12(dataDir, "logs", "index.log"), `${projectLabel(root)}`);
+  registerProjectSync(dataDir, root);
+  const runtime2 = new ProjectRuntime(root, dataDir, log);
+  runtime2.startWatching();
+  process.once("exit", () => runtime2.disposeSync());
   process.once("SIGINT", () => process.exit(0));
   process.once("SIGTERM", () => process.exit(0));
-  const ctx = { pipeline, projectRoot: root };
-  log.info("server started", { root, dataDir: projectDir, version: VERSION });
+  log.info("server started", { root, dataDir: runtime2.projectDir, version: VERSION, enabled: runtime2.isEnabled() });
   const server = new McpServer({ name: "code-index", version: VERSION });
+  const disabledPayload = () => ({
+    disabled: true,
+    state: "disabled",
+    projectRoot: root,
+    filesIndexed: 0,
+    filesPending: 0,
+    filesFailed: 0,
+    symbols: 0,
+    references: 0,
+    message: "Code indexing is disabled for this workspace by the user (Index Manager in ZCode). Do not call code-index tools again in this session; use normal grep, file search, Read or Explore instead."
+  });
   const guard = async (work) => {
     try {
-      return json2(await work());
+      const pipeline = await runtime2.pipelineForTool();
+      if (!pipeline) return json2(disabledPayload());
+      return json2(await work(pipeline));
     } catch (error62) {
-      log.error("tool failed", { error: describe6(error62) });
-      return { isError: true, content: [{ type: "text", text: describe6(error62) }] };
+      log.error("tool failed", { error: describe7(error62) });
+      return { isError: true, content: [{ type: "text", text: describe7(error62) }] };
     }
   };
-  const indexNote = " Answers carry an `index` block: while `index.partial` is true some files are still being indexed, so retry or widen the search if a result seems missing.";
+  const indexNote = ' Answers carry an `index` block: while `index.partial` is true some files are still being indexed, so retry or widen the search if a result seems missing. When indexing is disabled for this workspace the result has state "disabled"; fall back to normal search tools.';
   const locator = {
     name: external_exports.string().min(1).optional().describe("Declaration name, case-insensitive. Omit only when file + line are given."),
     container: external_exports.string().optional().describe("Disambiguates same-named declarations: the enclosing type or namespace, e.g. `FileBasedIndexImpl` or `com.intellij.util.indexing.FileBasedIndexImpl`."),
@@ -42565,7 +43236,7 @@ async function serve() {
         limit: external_exports.number().int().positive().optional().describe("Max results, default 50.")
       }
     },
-    (input2) => guard(() => searchSymbol(ctx, input2))
+    (input2) => guard((pipeline) => searchSymbol({ pipeline, projectRoot: root }, input2))
   );
   server.registerTool(
     "get_file_structure",
@@ -42574,7 +43245,7 @@ async function serve() {
       description: "Outline of one source file: every declaration with line ranges, nested by its container, plus signatures and doc lines. Use it instead of reading a long file just to learn what it declares." + indexNote,
       inputSchema: { file: external_exports.string().min(1).describe("Project-relative file path.") }
     },
-    (input2) => guard(() => getFileStructure(ctx, input2))
+    (input2) => guard((pipeline) => getFileStructure({ pipeline, projectRoot: root }, input2))
   );
   server.registerTool(
     "get_symbol_at",
@@ -42587,7 +43258,7 @@ async function serve() {
         column: external_exports.number().int().positive().optional().describe("1-based column, default 1.")
       }
     },
-    (input2) => guard(() => getSymbolAt(ctx, input2))
+    (input2) => guard((pipeline) => getSymbolAt({ pipeline, projectRoot: root }, input2))
   );
   server.registerTool(
     "find_references",
@@ -42599,7 +43270,7 @@ async function serve() {
         limit: external_exports.number().int().positive().optional().describe("Max reference entries, default 100. `filesList` always lists every file.")
       }
     },
-    (input2) => guard(() => findReferences(ctx, input2))
+    (input2) => guard((pipeline) => findReferences({ pipeline, projectRoot: root }, input2))
   );
   server.registerTool(
     "analyze_calls",
@@ -42613,7 +43284,7 @@ async function serve() {
         maxNodes: external_exports.number().int().positive().optional().describe("Node budget, default 200.")
       }
     },
-    (input2) => guard(() => analyzeCalls(ctx, input2))
+    (input2) => guard((pipeline) => analyzeCalls({ pipeline, projectRoot: root }, input2))
   );
   server.registerTool(
     "search_file",
@@ -42626,47 +43297,27 @@ async function serve() {
         limit: external_exports.number().int().positive().optional().describe("Max results, default 100.")
       }
     },
-    (input2) => guard(() => searchFile(ctx, input2))
+    (input2) => guard((pipeline) => searchFile({ pipeline, projectRoot: root }, input2))
   );
   server.registerTool(
     "index_status",
     {
       title: "Index Status",
-      description: "State of the workspace code index: files discovered/indexed/pending, symbol counts and background progress. Indexing starts automatically with the session; other code-index tools answer with partial results until filesPending is 0.",
+      description: 'State of the workspace code index: files discovered/indexed/pending, symbol counts and background progress. Indexing starts automatically with the session when enabled; other code-index tools answer with partial results until filesPending is 0. Returns state "disabled" when the user turned the index off for this workspace.',
       inputSchema: {}
     },
-    () => guard(() => indexStatus(ctx))
+    () => guard((pipeline) => indexStatus({ pipeline, projectRoot: root }))
   );
   await server.connect(new StdioServerTransport());
-}
-async function registerProject(dataDir, root) {
-  const registry2 = join7(dataDir, "projects.jsonl");
-  const line = `${JSON.stringify({ key: projectKey(root), root, label: projectLabel(root), lastOpened: (/* @__PURE__ */ new Date()).toISOString() })}
-`;
-  try {
-    const existing = await readFile2(registry2, "utf8").catch(() => "");
-    const entries = existing.split("\n").filter(Boolean).map((entry) => {
-      try {
-        return JSON.parse(entry);
-      } catch {
-        return void 0;
-      }
-    });
-    const key = projectKey(root);
-    const kept = entries.filter((entry) => entry && entry.key !== key).map((entry) => JSON.stringify(entry));
-    await writeFile(registry2, `${kept.length > 0 ? `${kept.join("\n")}
-` : ""}${line}`, "utf8");
-  } catch {
-  }
 }
 function json2(value) {
   return { content: [{ type: "text", text: JSON.stringify(value, null, 1) }] };
 }
-function describe6(error62) {
+function describe7(error62) {
   return error62 instanceof Error ? error62.stack ?? error62.message : String(error62);
 }
 main().catch((error62) => {
-  process.stderr.write(`code-index server failed to start: ${describe6(error62)}
+  process.stderr.write(`code-index server failed to start: ${describe7(error62)}
 `);
   process.exit(1);
 });

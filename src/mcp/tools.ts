@@ -1,7 +1,6 @@
 import type { IndexPipeline, IndexStatus } from "../index/pipeline.js";
 import type { RefRow, SymbolRow } from "../index/store.js";
 import { callTree, contextFor, locateSymbol, rangeCovers, referencesOf, resolveRef, type SymbolLocator } from "../query/resolve.js";
-import { toProjectPath } from "../util/paths.js";
 
 export interface ToolContext {
   pipeline: IndexPipeline;
@@ -33,6 +32,8 @@ interface IndexSummary {
   /** True when the file list was not refreshed recently (new files may be missing). */
   stale: boolean;
   progress?: { done: number; total: number; filesPerSecond: number };
+  /** Source folders when the project has more than one (stored paths are then absolute). */
+  roots?: string[];
 }
 
 export function indexSummary(status: IndexStatus): IndexSummary {
@@ -45,6 +46,7 @@ export function indexSummary(status: IndexStatus): IndexSummary {
     stale: status.scanAgeMs !== null && status.scanAgeMs > 120_000,
   };
   if (status.indexing) summary.progress = { done: status.indexing.done, total: status.indexing.total, filesPerSecond: status.indexing.filesPerSecond };
+  if (status.projectRoots.length > 1) summary.roots = status.projectRoots;
   return summary;
 }
 
@@ -67,11 +69,11 @@ function symbolHit(symbol: SymbolRow): SymbolHit {
 }
 
 export function normalizeRelative(ctx: ToolContext, path: string): string {
-  return toProjectPath(ctx.projectRoot, path).replace(/^\.\//, "");
+  return ctx.pipeline.normalizeFilePath(path);
 }
 
 function normalizePrefixes(ctx: ToolContext, paths: string[] | undefined): string[] {
-  return (paths ?? []).map((path) => normalizeRelative(ctx, path).replace(/\/+$/, "")).filter(Boolean);
+  return ctx.pipeline.expandPathPrefixes(paths ?? []).filter(Boolean);
 }
 
 function withinPrefixes(file: string, prefixes: string[]): boolean {
@@ -84,6 +86,7 @@ export async function indexStatus(ctx: ToolContext): Promise<unknown> {
   const files = ctx.pipeline.listFiles();
   return {
     projectRoot: ctx.projectRoot,
+    roots: status.projectRoots,
     indexVersion: status.indexVersion,
     state: status.state,
     filesDiscovered: status.filesDiscovered,

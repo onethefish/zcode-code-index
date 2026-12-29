@@ -11,17 +11,21 @@
 ## 分层与依赖方向
 
 ```
-plugin/            静态清单与提示层（manifest、.mcp.json、hooks.json、skill）
-src/mcp            入口：MCP server（7 个工具）、hook 子命令、日志
+plugin/            静态清单与提示层（manifest、.mcp.json、hooks.json、skill、扩展视图页面）
+src/mcp            会话进程：MCP server（7 个工具）、运行时开关 / 控制文件、hook 子命令
+src/extension      ZCode 扩展入口（activate/deactivate、视图工具、命令）
    │ 依赖
+src/admin          索引管理服务：列出 / 开关 / 更新 / 删除（与 MCP 进程共享锁与控制文件）
 src/query          定位符号、解析引用、引用查找、调用树（只读）
-src/index          流水线：文件集扫描 → stamp 差分 → worker 索引 → SQLite
+src/index          流水线：文件集扫描 → stamp 差分 → worker 索引 → SQLite；摘要、控制文件
+src/config         按项目开关（settings.json：zcodeProjects + projects 镜像）
+src/projects       ZCode 项目库只读解析（projects / project_roots）、项目上下文解析、登记表（projects.jsonl）
    │ 依赖
 src/extract        tree-sitter 运行时与各语言提取器（纯函数：tree + source → FileIndexData）
-src/util           路径、日志
+src/util           路径、日志、原子写
 ```
 
-依赖只向下；`query` 不写库，`extract` 不知道存储。
+扩展宿主进程（常驻，单例）与每个会话的 MCP 进程相互独立：面板的索引更新在扩展进程内起 `IndexPipeline`（与 MCP 进程争用同一文件锁，单写者规则不变）；MCP 进程通过 2 秒一次的维护轮询感知 `settings.json` 开关与 `control.json` 删除请求，及时关闭数据库并释放锁。依赖只向下；`query` 不写库，`extract` 不知道存储。
 
 ## 状态所有者
 
@@ -33,6 +37,10 @@ src/util           路径、日志
 | 行计数器 | `IndexPipeline.counters`（内存） | 由写路径的 delta 维护，打开时从库加载；`status()` 只读内存 |
 | 进度 / 状态 | `IndexPipeline.indexing`（内存） | `status()` 产出 `scanning / indexing / ready / error` |
 | 写权 | `<dataDir>/projects/<key>/index.lock` 文件 | 持锁者写库；15 分钟无心跳视为过期 |
+| 每项目开关 | `<dataDir>/settings.json` | `zcodeProjects.<projectId>` 为项目级真值，`projects.<rootKey>` 为各源文件夹镜像；扩展面板写；MCP 进程与 hooks 读；缺失或损坏按开启处理 |
+| 项目与源文件夹 | `~/.zcode/v2/tasks-index.sqlite`（`projects` / `project_roots`） | ZCode 拥有；插件只读（按文件 mtime 缓存）；按工作目录反查项目并优先匹配主源文件夹 |
+| 延迟删除请求 | `<dataDir>/projects/<key>/control.json` | 面板写；MCP 进程在维护轮询中关闭自身句柄后删除索引文件并清除请求 |
+| 管理任务进度 | `IndexAdminService.jobs`（扩展进程内存） | 面板轮询 `list_projects` 读取；任务结束保留最近结果 |
 
 ## 事件顺序
 
@@ -43,13 +51,20 @@ open()
   └─ scheduleScan()                         ── 后台立即开始预热
 
 tool call
+  ├─ runtime.pipelineForTool()
+  │    ├─ 解析项目上下文：工作目录 → ZCode 项目（全部源文件夹 / 项目级开关）或独立文件夹
+  │    ├─ 项目源文件夹 / 主源文件夹变化 → 关闭旧流水线，按新布局惰性重建
+  │    ├─ 应用 control.json（删除请求 → 关闭流水线、删除索引文件）
+  │    ├─ 项目被关闭 → 关闭流水线并返回 null → 工具返回 state: "disabled"
+  │    └─ 开启 → 惰性 open()（首次调用才打开）
   └─ ensureFresh()
        ├─ 扫描到期 → scheduleScan()；已有扫描在跑 → 等它结束
        ├─ pending ≤ 2000 → waitUntilComplete（查询前补齐）
        └─ 返回 status（partial / stale 由调用方带给模型）
 
 scan (doScan)
-  ├─ 列文件 + stat
+  ├─ 逐源文件夹列文件 + stat（多源文件夹：路径存为绝对 posix 路径；单源文件夹：保持相对路径）
+  ├─ 合并去重（嵌套/重叠源文件夹只保留一份）
   ├─ 与 stamps 比较 → dirty（新增或 size/mtime/lang 变化）、removed
   ├─ 一个事务：删 removed（级联）、upsert dirty 为 pending
   └─ scheduleIndexing()

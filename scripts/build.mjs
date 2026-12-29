@@ -41,6 +41,7 @@ async function bundle(entry, outfile, extra = {}) {
 
 await bundle("src/mcp/main.ts", join(outDir, "mcp-server.mjs"));
 await bundle("src/index/worker.ts", join(outDir, "index-worker.mjs"));
+await bundle("src/extension/main.ts", join(outDir, "extension-main.mjs"));
 
 // The grammar list comes from the extractor registry so shipped assets cannot drift from code.
 const grammarListModule = join(root, "dist", "grammars.mjs");
@@ -72,6 +73,7 @@ const staticFiles = [
   ["hooks/run-hook.cmd", "plugin/hooks/run-hook.cmd"],
   ["hooks/advise-session", "plugin/hooks/advise-session"],
   ["hooks/advise-prompt", "plugin/hooks/advise-prompt"],
+  ["extension-view-index-manager.js", "plugin/extension-view-index-manager.js"],
   ["skills/code-index/SKILL.md", "plugin/skills/code-index/SKILL.md"],
   ["README.md", "README.md"],
   ["LICENSE", "LICENSE"],

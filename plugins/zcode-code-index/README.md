@@ -1,7 +1,8 @@
 # zcode-code-index
 
-ZCode 插件：为工作区维护一份**持久的代码索引**（符号、引用、调用关系），以 MCP 工具暴露，并通过 skill 与 hooks 让 ZCode 在遇到“X 在哪定义 / 谁调用 X / 这个文件声明了什么”这类问题时**主动查索引**，而不是 grep 或大范围 Explore。不依赖 IDEA。
+ZCode 插件：为 ZCode 项目维护一份**持久的代码索引**（符号、引用、调用关系），以 MCP 工具暴露，并通过 skill 与 hooks 让 ZCode 在遇到“X 在哪定义 / 谁调用 X / 这个文件声明了什么”这类问题时**主动查索引**，而不是 grep 或大范围 Explore。不依赖 IDEA。
 
+- 一个 ZCode 项目可以有**多个源文件夹**（见 ZCode「编辑项目」）；索引覆盖项目的全部源文件夹，开关、更新、删除均以项目为单位。
 - 解析：tree-sitter（Java、Kotlin、TypeScript / TSX / JavaScript、Python、Go）。
 - 存储：Node 内置 `node:sqlite`，按项目落盘在 `~/.zcode/cli/plugins/data/zcode-code-index/`，跨会话复用、增量更新。
 - 架构参照 IntelliJ 文件索引的思路：可索引文件集 → 每文件 stamp（size/mtime/hash）→ 只处理脏文件 → 查询前先补齐（catch-up）。
@@ -20,6 +21,21 @@ ZCode 插件：为工作区维护一份**持久的代码索引**（符号、引�
 - MCP server `code-index` 随会话启动（`alwaysLoad`，不经过 ToolSearch 延迟加载）。
 - `SessionStart` hook 告知模型索引是否可用 / 是否仍在建立；`UserPromptSubmit` hook 在问题命中“调用链 / 引用 / 定义在哪”等关键词时追加提示。
 - skill `code-index` 说明工具选择与规则。
+- 左侧主导航「索引管理」与右侧边栏启动器（或命令 `open-index-manager`）打开索引管理面板（ZCode 扩展视图）。
+
+## 索引管理（按项目开关，支持多源文件夹）
+
+「索引管理」面板列出 ZCode 的项目（名称、全部源文件夹、主源文件夹标记、目录缺失提示），以及不属于任何 ZCode 项目的独立文件夹/遗留索引目录，并显示每个项目的索引状态（已索引文件数、待处理、失败、符号数、引用数、占用空间、最近更新时间；更新中显示进度）：
+
+- 项目与源文件夹信息来自 ZCode 的本地项目库 `~/.zcode/v2/tasks-index.sqlite`（只读 `projects` / `project_roots` 表）。一个源文件夹还可能同时属于不同项目，因此索引目录与项目开关分开记录；单源文件夹项目继续使用原来的主源文件夹哈希目录。
+- **开关**：按项目启用 / 关闭代码索引，默认开启，作用于该项目的**全部源文件夹**。切换立即写入 `<dataDir>/settings.json`（项目级 `zcodeProjects.<projectId>.enabled`，并在各源文件夹的 `projects.<rootKey>.enabled` 写镜像以兼容旧版与共享文件夹），无需重启 ZCode 或重开会话：
+  - 关闭后，属于该项目的 MCP 进程在约 2 秒内关闭数据库、停止后台索引并释放写锁；所有索引工具返回 `disabled: true` / `state: "disabled"`，hooks 不再提示模型查索引（SessionStart 会说明该项目已关闭）。
+  - 重新开启后，下次工具调用会惰性打开索引并按需增量补齐；已有索引数据保留复用。
+  - 兼容 0.2.x 的按文件夹开关：没有项目级记录时，任一源文件夹被显式关闭即视为项目关闭。
+- **更新索引**：立即扫描项目的全部源文件夹并增量补齐变化文件（索引不存在时创建；目录不存在的源文件夹跳过）；后台任务运行，面板显示扫描 / 索引 / 等待其他会话写入的进度。多会话同时写同一项目时沿用文件锁，只有一个进程实际写库。
+- **删除索引**：关闭该项目的开关并删除该项目索引目录（`projects/<主源文件夹哈希>/index.sqlite*` 与 `index.lock`）。若某个会话仍持有数据库句柄（Windows 上无法直接删除），则写入同目录 `control.json`，对应 MCP 进程关闭自身句柄后完成删除；会话内下次调用时保持关闭状态，不会立刻重建。删除后保留项目项，重新打开开关并点「更新索引」即可重建。
+- **多源文件夹索引与路径**：项目只有一个源文件夹时，工具返回的路径仍相对主源文件夹（与旧版一致）；项目有多个源文件夹时，所有文件路径以绝对路径形式存储与返回，结果里的 `index.roots` / `index_status.roots` 列出全部源文件夹。`file` 参数支持绝对路径，或 `<源文件夹名>/<相对路径>`；`paths` 过滤支持相对路径（应用到每个源文件夹）、`<源文件夹名>/...` 或绝对路径。
+- **数据文件**：索引落在 `<dataDir>/projects/<key>/`（key = 主源文件夹路径哈希）；`<dataDir>/projects.jsonl` 记录最近打开过的文件夹；`<dataDir>/settings.json` 保存项目/文件夹开关；`<dataDir>/logs/index.log` 记录 MCP 与扩展面板的日志。`<dataDir>` 是 ZCode 提供给插件的 `ZCODE_PLUGIN_DATA`，与扩展入口的 `ctx.extension.dataPath` 相同。
 
 ## 工具
 
@@ -40,8 +56,10 @@ ZCode 插件：为工作区维护一份**持久的代码索引**（符号、引�
 ```
 ZCode 会话启动
   └─ MCP server（stdio）
-       ├─ 打开项目索引 projects/<key>/index.sqlite（key = 工作区根路径哈希）
-       ├─ scan：git ls-files（含 untracked，遵守 .gitignore）→ stat → 与 stamp 比较 → 脏文件入队
+       ├─ 由工作目录反查 ZCode 项目库（projects/project_roots）→ 项目的全部源文件夹
+       ├─ 读取 settings.json 中该项目的开关；关闭时不开库、不扫描，工具返回 disabled
+       ├─ 打开项目索引 projects/<key>/index.sqlite（key = 主源文件夹路径哈希）
+       ├─ scan：每个源文件夹 git ls-files（含 untracked，遵守 .gitignore）→ stat → 与 stamp 比较 → 脏文件入队
        │   └─ 非工作区 / 非 git：目录遍历兜底（忽略 node_modules、.git、dist …）
        ├─ index：worker 线程池（≤ 8）解析 + 提取 → 主线程批量写 SQLite
        │   └─ 每个进程持有文件锁轮转写库；其它进程只读（WAL）
@@ -51,6 +69,7 @@ ZCode 会话启动
 
 - **增量**：只重新解析 size/mtime 变化的文件；删除的文件级联清理。解析失败的文件保持失败直到文件变化（每个进程重试一次）。
 - **并发**：worker 线程做解析/提取，主线程只做写库与查询；tree-sitter abort 时该 worker 退出并由池重启。
+- **多源文件夹**：单源文件夹项目沿用相对路径；多源文件夹项目把各源文件夹文件以绝对路径（posix 形式）存进同一索引库，跨源文件夹的符号/引用/文件搜索合并返回；直接触碰的文件按绝对路径 stat 校验与重建。源文件夹在 ZCode 中被增删或主源文件夹变化后，运行中的 MCP 进程会在下一次维护轮询（约 2 秒）检测到并重建索引布局。
 - **日志**：`<dataDir>/logs/index.log`（JSON lines）。设置 `ZCODE_CODE_INDEX_DEBUG=1` 同时输出到 stderr 并记录 debug 级。
 
 ## 限制
@@ -67,12 +86,12 @@ ZCode 会话启动
 | --- | --- |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm test` | vitest（提取器、流水线、worker 池、工具层） |
-| `npm run build` | esbuild 打包 MCP server 与 worker，复制语法 WASM，组装 `plugins/zcode-code-index/` |
-| `npm run smoke` | 对构建产物做端到端冒烟（stdio JSON-RPC、真实 worker、重启复用、hook 两种模式） |
+| `npm run build` | esbuild 打包 MCP server、worker 与扩展入口，复制语法 WASM 与面板页面，组装 `plugins/zcode-code-index/` |
+| `npm run smoke` | 对构建产物做端到端冒烟（stdio JSON-RPC、真实 worker、重启复用、按项目禁用开关、hook 两种模式） |
 | `npm run bench -- <projectDir> [--keep]` | 对真实仓库计时冷启动与查询；`BENCH_QUERIES` 可传 JSON 查询列表 |
 | `npm run verify` | typecheck + test + build |
 
-目录：`src/extract`（语言提取器）、`src/index`（文件集、流水线、存储、worker 池）、`src/query`（定位与引用解析）、`src/mcp`（工具、hook 子命令、入口）、`plugin/`（插件静态文件：manifest、skill、hooks）、`scripts/`（构建、冒烟、基准）。
+目录：`src/extract`（语言提取器）、`src/index`（文件集、流水线、存储、worker 池、索引摘要、跨进程控制文件）、`src/query`（定位与引用解析）、`src/mcp`（工具、hook 子命令、运行时开关、入口）、`src/admin`（索引管理服务：列表 / 开关 / 更新 / 删除）、`src/config`（按项目开关）、`src/projects`（项目登记表）、`src/extension`（ZCode 扩展入口）、`plugin/`（插件静态文件：manifest、skill、hooks、管理面板页面）、`scripts/`（构建、冒烟、基准）。
 
 详细设计见 [docs/architecture.md](docs/architecture.md)，产品规则与验收见 [docs/spec.md](docs/spec.md)。
 

@@ -1,16 +1,19 @@
 import { closeSync, openSync, readFileSync, rmSync, statSync, unlinkSync, writeSync, type Stats } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { extractorFor } from "../extract/runtime.js";
 import { INDEX_VERSION, IndexStore, type FileStamp } from "./store.js";
 import { scanFileSet, type ScannedFile, type ScanResult } from "./file-set.js";
 import { WorkerPool } from "./pool.js";
 import type { FileResult, IndexTaskFile } from "./protocol.js";
-import { toProjectPath } from "../util/paths.js";
+import { normalizeRoot, toPosix, toProjectPath } from "../util/paths.js";
 import { noopLogger, type Logger } from "../util/log.js";
 
 export interface PipelineOptions {
+  /** Primary source folder (paths stay relative to it for single-folder projects). */
   root: string;
+  /** Additional source folders of the same project (multi-folder projects use absolute stored paths). */
+  extraRoots?: string[];
   storePath: string;
   lockPath: string;
   maxFileSizeBytes?: number;
@@ -42,6 +45,8 @@ export interface IndexingProgress {
 export interface IndexStatus {
   state: "scanning" | "indexing" | "ready" | "error";
   projectRoot: string;
+  /** Every source folder this pipeline scans (primary first). */
+  projectRoots: string[];
   indexVersion: string;
   filesDiscovered: number;
   filesIndexed: number;
@@ -77,6 +82,9 @@ interface Counters {
 export class IndexPipeline {
   readonly store: IndexStore;
   private readonly root: string;
+  private readonly roots: string[];
+  private readonly multiRoot: boolean;
+  private readonly labelRoots: Map<string, string>;
   private readonly lockPath: string;
   private readonly maxFileSizeBytes: number;
   private readonly rescanIntervalMs: number;
@@ -97,7 +105,10 @@ export class IndexPipeline {
   private fatalError: string | null = null;
 
   private constructor(options: PipelineOptions) {
-    this.root = options.root;
+    this.root = normalizeRoot(options.root);
+    this.roots = uniqueRoots([this.root, ...(options.extraRoots ?? [])]);
+    this.multiRoot = this.roots.length > 1;
+    this.labelRoots = buildLabelRoots(this.roots);
     this.lockPath = options.lockPath;
     this.maxFileSizeBytes = options.maxFileSizeBytes ?? DEFAULT_MAX_FILE_BYTES;
     this.rescanIntervalMs = options.rescanIntervalMs ?? DEFAULT_RESCAN_INTERVAL_MS;
@@ -125,7 +136,8 @@ export class IndexPipeline {
       if (retried > 0) pipeline.log.info("retrying files that failed in an earlier run", { count: retried });
       pipeline.loadCounters();
     }
-    pipeline.store.setMeta("project_root", options.root);
+    pipeline.store.setMeta("project_root", pipeline.root);
+    pipeline.store.setMeta("project_roots", JSON.stringify(pipeline.roots));
     // Warm-up starts right away so the first query finds as much as possible already indexed.
     pipeline.scheduleScan();
     return pipeline;
@@ -135,6 +147,7 @@ export class IndexPipeline {
     return {
       state: this.fatalError ? "error" : this.scanning ? "scanning" : this.indexing ? "indexing" : "ready",
       projectRoot: this.root,
+      projectRoots: [...this.roots],
       indexVersion: INDEX_VERSION,
       filesDiscovered: this.scan?.files.length ?? this.counters.files,
       filesIndexed: this.counters.indexed,
@@ -159,11 +172,74 @@ export class IndexPipeline {
     return [...this.scan.files.map((file) => file.path), ...this.scan.others].sort();
   }
 
+  /** Every source folder this pipeline covers, primary first. */
+  get rootPaths(): string[] {
+    return [...this.roots];
+  }
+
+  get isMultiRoot(): boolean {
+    return this.multiRoot;
+  }
+
+  /**
+   * Converts a caller-supplied path into the stored key: absolute paths stay
+   * absolute for multi-root projects, while single-root projects keep the
+   * historical project-relative form. Relative inputs resolve against the primary
+   * root or a unique `<source folder name>/...` label.
+   */
+  normalizeFilePath(input: string): string {
+    const raw = input.trim();
+    if (!raw) return "";
+    const withoutDot = raw.replace(/^\.\//, "");
+    if (isAbsolutePath(withoutDot)) {
+      const normalized = normalizeRoot(withoutDot);
+      if (!this.multiRoot) return toProjectPath(this.root, normalized).replace(/^\.\//, "");
+      return toPosix(normalized);
+    }
+    if (!this.multiRoot) return toProjectPath(this.root, withoutDot).replace(/^\.\//, "");
+    const segments = toPosix(withoutDot).split("/");
+    const labelRoot = this.labelRoots.get(labelKey(segments[0] ?? ""));
+    if (labelRoot) return toPosix(join(labelRoot, ...segments.slice(1)));
+    return toPosix(join(this.root, ...segments));
+  }
+
+  /** Expands a `paths` filter into stored-key prefixes (relative filters apply to every source folder). */
+  expandPathPrefixes(paths: readonly string[]): string[] {
+    const result: string[] = [];
+    for (const raw of paths) {
+      const trimmed = raw.trim().replace(/^\.\//, "").replace(/\/+$/, "");
+      if (!trimmed) continue;
+      if (isAbsolutePath(trimmed)) {
+        const normalized = normalizeRoot(trimmed);
+        result.push((this.multiRoot ? toPosix(normalized) : toProjectPath(this.root, normalized)).replace(/\/+$/, ""));
+        continue;
+      }
+      if (!this.multiRoot) {
+        result.push(toProjectPath(this.root, trimmed).replace(/\/+$/, ""));
+        continue;
+      }
+      const segments = toPosix(trimmed).split("/");
+      const labelRoot = this.labelRoots.get(labelKey(segments[0] ?? ""));
+      if (labelRoot) {
+        result.push(toPosix(join(labelRoot, ...segments.slice(1))).replace(/\/+$/, ""));
+        continue;
+      }
+      for (const root of this.roots) result.push(toPosix(join(root, ...segments)).replace(/\/+$/, ""));
+    }
+    return result;
+  }
+
+  private absolutePathOf(stored: string): string {
+    if (this.multiRoot || isAbsolutePath(stored)) return stored;
+    return join(this.root, stored);
+  }
+
   /** Paths the next queries depend on jump the indexing queue; their stamps are checked right away. */
   prioritize(paths: string[]): void {
     const changed: Array<{ file: ScannedFile; stamp: FileStamp | undefined }> = [];
     for (const path of paths) {
-      const relative = toProjectPath(this.root, path);
+      const relative = this.normalizeFilePath(path);
+      if (!relative) continue;
       if (!this.priority.includes(relative)) this.priority.push(relative);
       const entry = this.changedOnDisk(relative);
       if (entry) changed.push(entry);
@@ -189,9 +265,10 @@ export class IndexPipeline {
   private changedOnDisk(relative: string): { file: ScannedFile; stamp: FileStamp | undefined } | undefined {
     const extractor = extractorFor(relative);
     if (!extractor) return undefined;
+    const absPath = this.absolutePathOf(relative);
     let info: Stats;
     try {
-      info = statSync(join(this.root, relative));
+      info = statSync(absPath);
     } catch {
       return undefined; // Gone: the next scan drops it.
     }
@@ -200,7 +277,7 @@ export class IndexPipeline {
     // Same stamp representation as the scan (truncated ms), or every priority check would look like a change.
     const mtimeMs = Math.trunc(info.mtimeMs);
     if (stamp && stamp.lang === extractor.lang && stamp.size === info.size && stamp.mtimeMs === mtimeMs) return undefined;
-    return { file: { path: relative, absPath: join(this.root, relative), lang: extractor.lang, size: info.size, mtimeMs }, stamp };
+    return { file: { path: relative, absPath, lang: extractor.lang, size: info.size, mtimeMs }, stamp };
   }
 
   /**
@@ -218,6 +295,26 @@ export class IndexPipeline {
       await this.waitUntilComplete(Math.max(0, maxWaitMs - (Date.now() - started)));
     }
     return this.status();
+  }
+
+  /**
+   * Forces a scan right now (ignoring the rescan interval) and kicks indexing.
+   * Resolves once the scan pass completed; indexing may still be running.
+   */
+  async rescanNow(): Promise<void> {
+    if (this.closed) return;
+    this.scannedAt = null;
+    if (this.scanning) await this.scanning;
+    if (this.closed) return;
+    this.scheduleScan();
+    if (this.scanning) await this.scanning;
+    this.pump();
+  }
+
+  /** Retries queued work when no indexing run is active (e.g. another process just released the lock). */
+  pump(): void {
+    if (this.closed || this.fatalError) return;
+    if (this.store.pendingCount() > 0) this.scheduleIndexing();
   }
 
   /** Scans are due every `rescanIntervalMs`; while a long index runs they are spaced out (both share this thread). */
@@ -287,7 +384,10 @@ export class IndexPipeline {
 
   private async doScan(): Promise<void> {
     const started = Date.now();
-    const scan = await scanFileSet({ root: this.root, maxFileSizeBytes: this.maxFileSizeBytes, exclude: this.exclude });
+    const scans = await Promise.all(
+      this.roots.map((root) => scanFileSet({ root, maxFileSizeBytes: this.maxFileSizeBytes, exclude: this.exclude })),
+    );
+    const scan = mergeScans(scans, this.roots, this.multiRoot, started);
     this.scan = scan;
     this.scannedAt = Date.now();
     const stamps = this.store.fileStamps();
@@ -373,7 +473,7 @@ export class IndexPipeline {
       const submit = (): void => {
         const batch = batches[next++];
         if (!batch) return;
-        const task: IndexTaskFile[] = batch.map((file) => ({ fileId: file.fileId, absPath: join(this.root, file.path), lang: file.lang }));
+        const task: IndexTaskFile[] = batch.map((file) => ({ fileId: file.fileId, absPath: this.absolutePathOf(file.path), lang: file.lang }));
         const promise = this.pool
           .run(task)
           .then((result) => {
@@ -538,4 +638,70 @@ function sleep(ms: number): Promise<void> {
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function isAbsolutePath(path: string): boolean {
+  return isAbsolute(path) || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+}
+
+function labelKey(name: string): string {
+  return process.platform === "win32" ? name.toLowerCase() : name;
+}
+
+function uniqueRoots(candidates: string[]): string[] {
+  const roots: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    const normalized = normalizeRoot(candidate);
+    const key = labelKey(toPosix(normalized).replace(/\/+$/, ""));
+    if (seen.has(key)) continue;
+    seen.add(key);
+    roots.push(normalized);
+  }
+  return roots;
+}
+
+/** Source-folder base names usable as path prefixes (`<folder>/...`) when they are unambiguous. */
+function buildLabelRoots(roots: string[]): Map<string, string> {
+  const counts = new Map<string, number>();
+  for (const root of roots) {
+    const key = labelKey(basename(root));
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const map = new Map<string, string>();
+  for (const root of roots) {
+    const key = labelKey(basename(root));
+    if (counts.get(key) === 1) map.set(key, root);
+  }
+  return map;
+}
+
+function mergeScans(scans: ScanResult[], roots: string[], multiRoot: boolean, started: number): ScanResult {
+  const files: ScannedFile[] = [];
+  const others: string[] = [];
+  const seenFiles = new Set<string>();
+  const seenOthers = new Set<string>();
+  let tooLarge = 0;
+  let viaGit = false;
+  for (let index = 0; index < scans.length; index++) {
+    const result = scans[index]!;
+    const root = roots[index]!;
+    tooLarge += result.tooLarge;
+    if (result.via === "git") viaGit = true;
+    for (const file of result.files) {
+      const stored = multiRoot ? toPosix(file.absPath) : file.path;
+      if (seenFiles.has(stored)) continue;
+      seenFiles.add(stored);
+      files.push({ ...file, path: stored });
+    }
+    for (const other of result.others) {
+      const stored = multiRoot ? toPosix(join(root, other)) : other;
+      if (seenFiles.has(stored) || seenOthers.has(stored)) continue;
+      seenOthers.add(stored);
+      others.push(stored);
+    }
+  }
+  files.sort((a, b) => a.path.localeCompare(b.path));
+  others.sort();
+  return { files, others, tooLarge, via: viaGit ? "git" : "walk", durationMs: Date.now() - started };
 }

@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { projectKey } from "../util/paths.js";
+import { resolveProjectForRoot, type ResolvedProject } from "../projects/context.js";
 
 export type HookKind = "session-start" | "prompt";
 
@@ -26,12 +26,14 @@ export async function runHook(
     const payload = await readJson(streams.stdin);
     const cwd = typeof payload?.cwd === "string" && payload.cwd ? payload.cwd : (env.ZCODE_PROJECT_DIR ?? env.CLAUDE_PROJECT_DIR ?? process.cwd());
     const dataDir = env.ZCODE_PLUGIN_DATA ?? env.CLAUDE_PLUGIN_DATA;
+    const project = resolveProjectForRoot(cwd, dataDir);
+    const disabled = !project.enabled;
     let context: string | undefined;
     if (kind === "session-start") {
-      context = sessionContext(cwd, dataDir);
-    } else {
+      context = disabled ? disabledContext() : sessionContext(project, dataDir);
+    } else if (!disabled) {
       const prompt = typeof payload?.prompt === "string" ? payload.prompt : "";
-      context = prompt && PROMPT_TRIGGERS.test(prompt) ? promptContext(cwd, dataDir) : undefined;
+      context = prompt && PROMPT_TRIGGERS.test(prompt) ? promptContext(project, dataDir) : undefined;
     }
     if (!context) return;
     const hookEventName = kind === "session-start" ? "SessionStart" : "UserPromptSubmit";
@@ -41,16 +43,24 @@ export async function runHook(
   }
 }
 
-function sessionContext(cwd: string, dataDir: string | undefined): string {
-  const ready = dataDir ? existsSync(join(dataDir, "projects", projectKey(cwd), "index.sqlite")) : false;
+function disabledContext(): string {
+  return "[code-index] The code index is disabled for this workspace by the user (Index Manager in ZCode). Do not use code-index tools here; use normal grep, file search, Read or Explore instead.";
+}
+
+function indexReady(project: ResolvedProject, dataDir: string | undefined): boolean {
+  return Boolean(dataDir && existsSync(join(dataDir, "projects", project.indexKey, "index.sqlite")));
+}
+
+function sessionContext(project: ResolvedProject, dataDir: string | undefined): string {
+  const ready = indexReady(project, dataDir);
   const state = ready
     ? "The workspace code index is available (refreshing incrementally in the background; call index_status if unsure)."
     : "The workspace is being indexed in the background right now (first run on this project); index tools answer with partial results until filesPending reaches 0.";
   return `[code-index] ${state} ${TOOL_POINTER}`;
 }
 
-function promptContext(cwd: string, dataDir: string | undefined): string {
-  const ready = dataDir ? existsSync(join(dataDir, "projects", projectKey(cwd), "index.sqlite")) : false;
+function promptContext(project: ResolvedProject, dataDir: string | undefined): string {
+  const ready = indexReady(project, dataDir);
   const how = ready
     ? "Start with analyze_calls for call chains (incoming = who calls it, outgoing = what it calls), find_references for usages, search_symbol / get_symbol_at for definitions."
     : "The index for this workspace is still being built; query index_status first, then use analyze_calls / find_references / search_symbol once filesPending is low.";
