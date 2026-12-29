@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { FileIndexData, RefKind, SymbolKind } from "../extract/types.js";
 
 /** Bump to invalidate every project index (schema or extraction semantics changed). */
-export const INDEX_VERSION = "1";
+export const INDEX_VERSION = "2";
 
 export type FileStatus = "pending" | "indexed" | "skipped" | "error";
 
@@ -36,6 +36,21 @@ export interface SymbolRow {
 export interface Counts {
   symbols: number;
   refs: number;
+  sections: number;
+}
+
+export interface DocSectionRow {
+  id: number;
+  fileId: number;
+  file: string;
+  ordinal: number;
+  level: number;
+  title: string;
+  path: string;
+  line: number;
+  endLine: number;
+  contentStartLine: number;
+  content: string;
 }
 
 export interface PendingFile {
@@ -122,6 +137,22 @@ CREATE TABLE IF NOT EXISTS imports (
   items TEXT NOT NULL,
   PRIMARY KEY (file_id, module)
 );
+CREATE TABLE IF NOT EXISTS doc_sections (
+  id INTEGER PRIMARY KEY,
+  file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  ordinal INTEGER NOT NULL,
+  level INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  title_lower TEXT NOT NULL,
+  path TEXT NOT NULL,
+  path_lower TEXT NOT NULL,
+  line INTEGER NOT NULL,
+  end_line INTEGER NOT NULL,
+  content_start_line INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  content_lower TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS doc_sections_file ON doc_sections(file_id, line);
 `;
 
 /**
@@ -183,7 +214,7 @@ export class IndexStore {
   /** Drops every row while keeping the database file (used on version mismatch). */
   clear(): void {
     this.transaction(() => {
-      for (const table of ["symbols", "refs", "type_uses", "imports", "files"]) this.db.exec(`DELETE FROM ${table}`);
+      for (const table of ["symbols", "refs", "type_uses", "imports", "doc_sections", "files"]) this.db.exec(`DELETE FROM ${table}`);
     });
   }
 
@@ -245,15 +276,16 @@ export class IndexStore {
       | undefined;
   }
 
-  /** Deletes files and their data; returns how many symbols/refs went with them. */
+  /** Deletes files and their data; returns how many symbols/refs/sections went with them. */
   removeFiles(ids: number[]): Counts {
-    if (ids.length === 0) return { symbols: 0, refs: 0 };
+    if (ids.length === 0) return { symbols: 0, refs: 0, sections: 0 };
     const placeholders = ids.map(() => "?").join(", ");
     const symbols = (this.db.prepare(`SELECT COUNT(*) AS n FROM symbols WHERE file_id IN (${placeholders})`).get(...ids) as { n: number }).n;
     const refs = (this.db.prepare(`SELECT COUNT(*) AS n FROM refs WHERE file_id IN (${placeholders})`).get(...ids) as { n: number }).n;
+    const sections = (this.db.prepare(`SELECT COUNT(*) AS n FROM doc_sections WHERE file_id IN (${placeholders})`).get(...ids) as { n: number }).n;
     const stmt = this.db.prepare("DELETE FROM files WHERE id = ?");
     for (const id of ids) stmt.run(id);
-    return { symbols: Number(symbols), refs: Number(refs) };
+    return { symbols: Number(symbols), refs: Number(refs), sections: Number(sections) };
   }
 
   pendingCount(): number {
@@ -303,14 +335,17 @@ export class IndexStore {
   replaceFileData(fileId: number, data: FileIndexData, contentHash: string | null): Counts {
     const symbolsBefore = (this.db.prepare("SELECT COUNT(*) AS n FROM symbols WHERE file_id = ?").get(fileId) as { n: number }).n;
     const refsBefore = (this.db.prepare("SELECT COUNT(*) AS n FROM refs WHERE file_id = ?").get(fileId) as { n: number }).n;
+    const sectionsBefore = (this.db.prepare("SELECT COUNT(*) AS n FROM doc_sections WHERE file_id = ?").get(fileId) as { n: number }).n;
     const deleteSymbols = this.db.prepare("DELETE FROM symbols WHERE file_id = ?");
     const deleteRefs = this.db.prepare("DELETE FROM refs WHERE file_id = ?");
     const deleteTypeUses = this.db.prepare("DELETE FROM type_uses WHERE file_id = ?");
     const deleteImports = this.db.prepare("DELETE FROM imports WHERE file_id = ?");
+    const deleteSections = this.db.prepare("DELETE FROM doc_sections WHERE file_id = ?");
     deleteSymbols.run(fileId);
     deleteRefs.run(fileId);
     deleteTypeUses.run(fileId);
     deleteImports.run(fileId);
+    deleteSections.run(fileId);
 
     const insertSymbol = this.db.prepare(
       `INSERT INTO symbols(file_id, name, name_lower, kind, container, qualified_name, line, col, end_line, end_col, signature, doc, modifiers)
@@ -372,6 +407,29 @@ export class IndexStore {
     const insertImport = this.db.prepare("INSERT OR REPLACE INTO imports(file_id, module, items) VALUES(?, ?, ?)");
     for (const imp of data.imports) insertImport.run(fileId, imp.module, JSON.stringify(imp.items));
 
+    const insertSection = this.db.prepare(
+      `INSERT INTO doc_sections(file_id, ordinal, level, title, title_lower, path, path_lower, line, end_line, content_start_line, content, content_lower)
+       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const sections = data.sections ?? [];
+    for (let index = 0; index < sections.length; index++) {
+      const section = sections[index]!;
+      insertSection.run(
+        fileId,
+        index,
+        section.level,
+        section.title,
+        section.title.toLowerCase(),
+        section.path,
+        section.path.toLowerCase(),
+        section.line,
+        section.endLine,
+        section.contentStartLine,
+        section.content,
+        section.content.toLowerCase(),
+      );
+    }
+
     this.db.prepare("UPDATE files SET package = ?, content_hash = ?, status = 'indexed', error = NULL, indexed_at = ? WHERE id = ?").run(
       data.package ?? "",
       contentHash,
@@ -381,10 +439,11 @@ export class IndexStore {
     return {
       symbols: data.symbols.length - Number(symbolsBefore),
       refs: insertedRefs - Number(refsBefore),
+      sections: sections.length - Number(sectionsBefore),
     };
   }
 
-  counts(): { files: number; indexed: number; pending: number; failed: number; symbols: number; refs: number } {
+  counts(): { files: number; indexed: number; pending: number; failed: number; symbols: number; refs: number; sections: number } {
     const files = this.db
       .prepare(
         `SELECT COUNT(*) AS total,
@@ -396,6 +455,7 @@ export class IndexStore {
       .get() as { total: number; indexed: number | null; pending: number | null; failed: number | null };
     const symbols = (this.db.prepare("SELECT COUNT(*) AS n FROM symbols").get() as { n: number }).n;
     const refs = (this.db.prepare("SELECT COUNT(*) AS n FROM refs").get() as { n: number }).n;
+    const sections = (this.db.prepare("SELECT COUNT(*) AS n FROM doc_sections").get() as { n: number }).n;
     return {
       files: Number(files.total),
       indexed: Number(files.indexed ?? 0),
@@ -403,7 +463,35 @@ export class IndexStore {
       failed: Number(files.failed ?? 0),
       symbols,
       refs,
+      sections,
     };
+  }
+
+  /** Every section of one documentation file, in document order. */
+  docSectionsInFile(fileId: number): DocSectionRow[] {
+    return this.mapDocSections(
+      this.db.prepare(`${DOC_SECTION_SELECT} WHERE s.file_id = ? ORDER BY s.line, s.ordinal`).all(fileId),
+    );
+  }
+
+  /**
+   * Sections whose title, heading breadcrumb or body contains every given term
+   * (terms must already be lower-cased). Optional path prefixes narrow in SQL.
+   */
+  searchDocSections(termsLower: string[], prefixes: string[] = []): DocSectionRow[] {
+    if (termsLower.length === 0) return [];
+    const conditions = termsLower
+      .map(() => "(instr(s.title_lower, ?) > 0 OR instr(s.path_lower, ?) > 0 OR instr(s.content_lower, ?) > 0)")
+      .join(" AND ");
+    const parameters: string[] = termsLower.flatMap((term) => [term, term, term]);
+    let filter = "";
+    if (prefixes.length > 0) {
+      filter = ` AND (${prefixes.map(() => "(f.path = ? OR f.path LIKE ? ESCAPE '\\')").join(" OR ")})`;
+      for (const prefix of prefixes) parameters.push(prefix, `${escapeLike(prefix)}/%`);
+    }
+    return this.mapDocSections(
+      this.db.prepare(`${DOC_SECTION_SELECT} WHERE ${conditions}${filter} ORDER BY f.path, s.line, s.ordinal`).all(...parameters),
+    );
   }
 
   symbolsByNameLower(nameLower: string): SymbolRow[] {
@@ -518,12 +606,30 @@ export class IndexStore {
       container: String(row.container),
     }));
   }
+
+  private mapDocSections(statements: unknown[]): DocSectionRow[] {
+    return (statements as Record<string, unknown>[]).map((row) => ({
+      id: Number(row.id),
+      fileId: Number(row.file_id),
+      file: String(row.file),
+      ordinal: Number(row.ordinal),
+      level: Number(row.level),
+      title: String(row.title),
+      path: String(row.path),
+      line: Number(row.line),
+      endLine: Number(row.end_line),
+      contentStartLine: Number(row.content_start_line),
+      content: String(row.content),
+    }));
+  }
 }
 
 const SYMBOL_SELECT = `SELECT s.id, s.file_id, f.path AS file, s.name, s.kind, s.container, s.qualified_name, s.line, s.col, s.end_line, s.end_col, s.signature, s.doc, s.modifiers
                        FROM symbols s JOIN files f ON f.id = s.file_id`;
 const REF_SELECT = `SELECT r.file_id, f.path AS file, r.name, r.kind, r.line, r.col, r.end_line, r.end_col, r.receiver, r.container
                     FROM refs r JOIN files f ON f.id = r.file_id`;
+const DOC_SECTION_SELECT = `SELECT s.id, s.file_id, f.path AS file, s.ordinal, s.level, s.title, s.path, s.line, s.end_line, s.content_start_line, s.content
+                            FROM doc_sections s JOIN files f ON f.id = s.file_id`;
 
 function escapeLike(text: string): string {
   return text.replace(/[\\%_]/g, (character) => `\\${character}`);

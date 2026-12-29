@@ -17,6 +17,7 @@ import {
   getFileStructure,
   getSymbolAt,
   indexStatus,
+  searchDocs,
   searchFile,
   searchSymbol,
 } from "./tools.js";
@@ -111,11 +112,27 @@ async function serve(): Promise<void> {
   );
 
   server.registerTool(
+    "search_docs",
+    {
+      title: "Search Documentation",
+      description:
+        "Keyword search across indexed documentation files (Markdown .md/.markdown/.mdx and plain text .txt) in the workspace, returning matching sections with heading breadcrumbs, line numbers and snippets. Prefer this over grep whenever the question is about requirements, design docs, PRDs, READMEs or other documentation. Whitespace-separated terms must all appear in the same section; quote a phrase to match it verbatim." +
+        indexNote,
+      inputSchema: {
+        query: z.string().min(1).describe("Keywords to search; multiple terms are AND-ed within a section."),
+        paths: z.array(z.string()).optional().describe("Only these project-relative directories/files."),
+        limit: z.number().int().positive().optional().describe("Max matching sections, default 20."),
+      },
+    },
+    (input) => guard((pipeline) => searchDocs({ pipeline, projectRoot: root }, input)),
+  );
+
+  server.registerTool(
     "get_file_structure",
     {
       title: "File Outline",
       description:
-        "Outline of one source file: every declaration with line ranges, nested by its container, plus signatures and doc lines. Use it instead of reading a long file just to learn what it declares." +
+        "Outline of one source file: every declaration with line ranges, nested by its container, plus signatures and doc lines. For documentation files (.md/.markdown/.mdx/.txt) returns the nested heading outline instead (plain text has no headings). Use it instead of reading a long file just to learn what it declares." +
         indexNote,
       inputSchema: { file: z.string().min(1).describe("Project-relative file path.") },
     },
@@ -191,7 +208,7 @@ async function serve(): Promise<void> {
     {
       title: "Index Status",
       description:
-        "State of the workspace code index: files discovered/indexed/pending, symbol counts and background progress. Indexing starts automatically with the session when enabled; other code-index tools answer with partial results until filesPending is 0. Returns state \"disabled\" when the user turned the index off for this workspace.",
+        "State of the workspace code and documentation index: files discovered/indexed/pending, symbol/reference/document-section counts and background progress. Indexing starts automatically with the session when enabled; other code-index tools answer with partial results until filesPending is 0. Returns state \"disabled\" when the user turned the index off for this workspace.",
       inputSchema: {},
     },
     () => guard((pipeline) => indexStatus({ pipeline, projectRoot: root })),

@@ -1,7 +1,7 @@
 import { closeSync, openSync, readFileSync, rmSync, statSync, unlinkSync, writeSync, type Stats } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { extractorFor } from "../extract/runtime.js";
+import { indexableLangFor } from "../extract/runtime.js";
 import { INDEX_VERSION, IndexStore, type FileStamp } from "./store.js";
 import { scanFileSet, type ScannedFile, type ScanResult } from "./file-set.js";
 import { WorkerPool } from "./pool.js";
@@ -55,6 +55,8 @@ export interface IndexStatus {
   filesTooLarge: number;
   symbols: number;
   refs: number;
+  /** Heading-delimited sections indexed from documentation files. */
+  docSections: number;
   scannedAt: number | null;
   scanAgeMs: number | null;
   indexedAt: number | null;
@@ -71,6 +73,7 @@ interface Counters {
   failed: number;
   symbols: number;
   refs: number;
+  sections: number;
 }
 
 /**
@@ -98,7 +101,7 @@ export class IndexPipeline {
   private running: Promise<void> | null = null;
   private indexing: IndexingProgress | null = null;
   private lockHeld = false;
-  private counters: Counters = { files: 0, indexed: 0, pending: 0, failed: 0, symbols: 0, refs: 0 };
+  private counters: Counters = { files: 0, indexed: 0, pending: 0, failed: 0, symbols: 0, refs: 0, sections: 0 };
   private scannedAt: number | null = null;
   private indexedAt: number | null = null;
   private closed = false;
@@ -156,6 +159,7 @@ export class IndexPipeline {
       filesTooLarge: this.scan?.tooLarge ?? 0,
       symbols: this.counters.symbols,
       refs: this.counters.refs,
+      docSections: this.counters.sections,
       scannedAt: this.scannedAt,
       scanAgeMs: this.scannedAt ? Date.now() - this.scannedAt : null,
       indexedAt: this.indexedAt,
@@ -263,8 +267,8 @@ export class IndexPipeline {
 
   /** The file's scan data and stored stamp when it is new or its size/mtime differ from the stamp. */
   private changedOnDisk(relative: string): { file: ScannedFile; stamp: FileStamp | undefined } | undefined {
-    const extractor = extractorFor(relative);
-    if (!extractor) return undefined;
+    const lang = indexableLangFor(relative);
+    if (!lang) return undefined;
     const absPath = this.absolutePathOf(relative);
     let info: Stats;
     try {
@@ -276,8 +280,8 @@ export class IndexPipeline {
     const stamp = this.store.fileStamp(relative);
     // Same stamp representation as the scan (truncated ms), or every priority check would look like a change.
     const mtimeMs = Math.trunc(info.mtimeMs);
-    if (stamp && stamp.lang === extractor.lang && stamp.size === info.size && stamp.mtimeMs === mtimeMs) return undefined;
-    return { file: { path: relative, absPath, lang: extractor.lang, size: info.size, mtimeMs }, stamp };
+    if (stamp && stamp.lang === lang && stamp.size === info.size && stamp.mtimeMs === mtimeMs) return undefined;
+    return { file: { path: relative, absPath, lang, size: info.size, mtimeMs }, stamp };
   }
 
   /**
@@ -365,7 +369,15 @@ export class IndexPipeline {
 
   private loadCounters(): void {
     const counts = this.store.counts();
-    this.counters = { files: counts.files, indexed: counts.indexed, pending: counts.pending, failed: counts.failed, symbols: counts.symbols, refs: counts.refs };
+    this.counters = {
+      files: counts.files,
+      indexed: counts.indexed,
+      pending: counts.pending,
+      failed: counts.failed,
+      symbols: counts.symbols,
+      refs: counts.refs,
+      sections: counts.sections,
+    };
   }
 
   private fail(error: unknown, stage: string): void {
@@ -417,7 +429,7 @@ export class IndexPipeline {
       if (stamp.status === "indexed") removedIndexed++;
       else if (stamp.status === "error") removedFailed++;
     }
-    let removedCounts = { symbols: 0, refs: 0 };
+    let removedCounts = { symbols: 0, refs: 0, sections: 0 };
     if (removed.length > 0 || dirty.length > 0) {
       this.store.transaction(() => {
         removedCounts = this.store.removeFiles(removed);
@@ -429,6 +441,7 @@ export class IndexPipeline {
     this.counters.failed -= previouslyFailed + removedFailed;
     this.counters.symbols -= removedCounts.symbols;
     this.counters.refs -= removedCounts.refs;
+    this.counters.sections -= removedCounts.sections;
     this.counters.pending = this.store.pendingCount();
     this.log.info("scan complete", {
       via: scan.via,
@@ -551,6 +564,7 @@ export class IndexPipeline {
           const delta = this.store.replaceFileData(result.fileId, result.data, result.contentHash ?? null);
           this.counters.symbols += delta.symbols;
           this.counters.refs += delta.refs;
+          this.counters.sections += delta.sections;
           this.counters.indexed++;
           this.counters.pending--;
         } else if (result.outcome === "skipped") {

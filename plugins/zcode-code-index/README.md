@@ -1,9 +1,9 @@
 # zcode-code-index
 
-ZCode 插件：为 ZCode 项目维护一份**持久的代码索引**（符号、引用、调用关系），以 MCP 工具暴露，并通过 skill 与 hooks 让 ZCode 在遇到“X 在哪定义 / 谁调用 X / 这个文件声明了什么”这类问题时**主动查索引**，而不是 grep 或大范围 Explore。不依赖 IDEA。
+ZCode 插件：为 ZCode 项目维护一份**持久的代码与文档索引**（符号、引用、调用关系，以及文档章节与正文关键词），以 MCP 工具暴露，并通过 skill 与 hooks 让 ZCode 在遇到“X 在哪定义 / 谁调用 X / 这个文件声明了什么 / 需求或设计文档里哪一节提到某关键词”这类问题时**主动查索引**，而不是 grep 或大范围 Explore。不依赖 IDEA。
 
 - 一个 ZCode 项目可以有**多个源文件夹**（见 ZCode「编辑项目」）；索引覆盖项目的全部源文件夹，开关、更新、删除均以项目为单位。
-- 解析：tree-sitter（Java、Kotlin、TypeScript / TSX / JavaScript、Python、Go）。
+- 解析：tree-sitter（Java、Kotlin、TypeScript / TSX / JavaScript、Python、Go）；文档直接按文本解析（Markdown `.md` / `.markdown` / `.mdx` 按 ATX 标题切分章节，纯文本 `.txt` 整文件作一节）。
 - 存储：Node 内置 `node:sqlite`，按项目落盘在 `~/.zcode/cli/plugins/data/zcode-code-index/`，跨会话复用、增量更新。
 - 架构参照 IntelliJ 文件索引的思路：可索引文件集 → 每文件 stamp（size/mtime/hash）→ 只处理脏文件 → 查询前先补齐（catch-up）。
 
@@ -25,7 +25,7 @@ ZCode 插件：为 ZCode 项目维护一份**持久的代码索引**（符号、
 
 ## 索引管理（按项目开关，支持多源文件夹）
 
-「索引管理」面板列出 ZCode 的项目（名称、全部源文件夹、主源文件夹标记、目录缺失提示），以及不属于任何 ZCode 项目的独立文件夹/遗留索引目录，并显示每个项目的索引状态（已索引文件数、待处理、失败、符号数、引用数、占用空间、最近更新时间；更新中显示进度）：
+「索引管理」面板列出 ZCode 的项目（名称、全部源文件夹、主源文件夹标记、目录缺失提示），以及不属于任何 ZCode 项目的独立文件夹/遗留索引目录，并显示每个项目的索引状态（已索引文件数、待处理、失败、符号数、引用数、文档章节数、占用空间、最近更新时间；更新中显示进度）：
 
 - 项目与源文件夹信息来自 ZCode 的本地项目库 `~/.zcode/v2/tasks-index.sqlite`（只读 `projects` / `project_roots` 表）。一个源文件夹还可能同时属于不同项目，因此索引目录与项目开关分开记录；单源文件夹项目继续使用原来的主源文件夹哈希目录。
 - **开关**：按项目启用 / 关闭代码索引，默认开启，作用于该项目的**全部源文件夹**。切换立即写入 `<dataDir>/settings.json`（项目级 `zcodeProjects.<projectId>.enabled`，并在各源文件夹的 `projects.<rootKey>.enabled` 写镜像以兼容旧版与共享文件夹），无需重启 ZCode 或重开会话：
@@ -42,12 +42,13 @@ ZCode 插件：为 ZCode 项目维护一份**持久的代码索引**（符号、
 | 工具 | 回答的问题 | 关键参数 |
 | --- | --- | --- |
 | `search_symbol` | X 在哪定义、有哪些同名声明 | `query`（精确 → 前缀 → 包含）、`kind`、`container`、`paths`、`limit` |
-| `get_file_structure` | 这个文件声明了什么（嵌套大纲、签名、文档首行） | `file` |
+| `get_file_structure` | 这个文件声明了什么（嵌套大纲、签名、文档首行）；文档文件返回嵌套标题大纲 | `file` |
 | `get_symbol_at` | 某行某列是什么符号、这个名字解析到哪个声明 | `file`、`line`、`column`（1-based） |
 | `find_references` | 谁引用 / 调用 / 继承 / 构造 / 注解了 X | `name`、`container`、`file`+`line`；返回 `references`（带 `confidence`）、`files`、`filesList`、`typeMentions`、`otherDeclarations` |
 | `analyze_calls` | 调用链：谁调用 X、X 调用了谁 | `name`、`direction: incoming\|outgoing`、`depth`、`maxNodes` |
+| `search_docs` | 在文档里查关键词 / 需求、设计、PRD、README 内容 | `query`（空白分词、AND；可匹配标题、标题路径与正文；短语可加引号，支持 `“”` / `「」`）、`paths`、`limit`；返回匹配章节的标题路径、行号、片段 |
 | `search_file` | 按文件名找文件（遵守 .gitignore） | `pattern`（glob） |
-| `index_status` | 索引进度、是否部分 / 过期 | — |
+| `index_status` | 索引进度、是否部分 / 过期 | 含 `docSections` 等统计 |
 
 每个结果都带 `index` 块：`partial: true` 表示仍在后台索引，结果可能不全；`stale: true` 表示文件列表较久未刷新。`confidence` 为 `low` / `medium` 的引用是按名字 + import / 包规则推断的，关键结论应 `Read` 对应位置确认。
 
@@ -75,7 +76,8 @@ ZCode 会话启动
 ## 限制
 
 - tree-sitter 不做类型检查：同名符号靠 `container` / 文件 / 行号消歧；跨语言（例如 Kotlin 调 Java）的解析只在同一语言家族规则内推断。
-- 只索引声明级元素：参数、函数内局部变量、字符串字面量不在索引内，这类问题仍用 grep。
+- 代码只索引声明级元素：参数、函数内局部变量、字符串字面量不在索引内，这类问题仍用 grep。文档按章节整段索引标题与正文，可被 `search_docs` 按子串（不区分大小写，支持中文）命中；只覆盖 Markdown/MDX 与纯文本，PDF、Word 等二进制文档不在索引内。
+- 文档标题按 Markdown ATX 标题（`#` … `######`）切分，忽略围栏代码块、HTML 注释和文件开头 YAML front matter 内的 `#`；Setext 标题（下划线式）不识别。
 - 单文件 > 2.5 MB 不索引；二进制文件跳过。
 - 首次打开大仓库需要几十秒到几分钟（ZCode 仓库 9.5k 文件约 15 s），期间查询返回部分结果。
 - TypeScript 编译器精确解析（Phase 2）尚未实现。
@@ -91,7 +93,7 @@ ZCode 会话启动
 | `npm run bench -- <projectDir> [--keep]` | 对真实仓库计时冷启动与查询；`BENCH_QUERIES` 可传 JSON 查询列表 |
 | `npm run verify` | typecheck + test + build |
 
-目录：`src/extract`（语言提取器）、`src/index`（文件集、流水线、存储、worker 池、索引摘要、跨进程控制文件）、`src/query`（定位与引用解析）、`src/mcp`（工具、hook 子命令、运行时开关、入口）、`src/admin`（索引管理服务：列表 / 开关 / 更新 / 删除）、`src/config`（按项目开关）、`src/projects`（项目登记表）、`src/extension`（ZCode 扩展入口）、`plugin/`（插件静态文件：manifest、skill、hooks、管理面板页面）、`scripts/`（构建、冒烟、基准）。
+目录：`src/extract`（语言提取器与文档提取器 `documents.ts`）、`src/index`（文件集、流水线、存储、worker 池、索引摘要、跨进程控制文件）、`src/query`（定位与引用解析、文档章节匹配 `docs.ts`）、`src/mcp`（工具、hook 子命令、运行时开关、入口）、`src/admin`（索引管理服务：列表 / 开关 / 更新 / 删除）、`src/config`（按项目开关）、`src/projects`（项目登记表）、`src/extension`（ZCode 扩展入口）、`plugin/`（插件静态文件：manifest、skill、hooks、管理面板页面）、`scripts/`（构建、冒烟、基准）。
 
 详细设计见 [docs/architecture.md](docs/architecture.md)，产品规则与验收见 [docs/spec.md](docs/spec.md)。
 

@@ -60,6 +60,7 @@ describe("ProjectRuntime per-project switch", () => {
 
     expect(await hookOutput("session-start", project, dataDir)).toMatch(/disabled/);
     expect(await hookOutput("prompt", project, dataDir, "谁调用了 alpha？")).toBe("");
+    expect(await hookOutput("prompt", project, dataDir, "需求文档里怎么说明的？")).toBe("");
   });
 
   it("opens lazily when enabled and closes when switched off", async () => {
@@ -72,6 +73,9 @@ describe("ProjectRuntime per-project switch", () => {
     expect(existsSync(join(runtime.projectDir, "index.sqlite"))).toBe(true);
     expect(await hookOutput("session-start", project, dataDir)).toMatch(/index is available/);
     expect(await hookOutput("prompt", project, dataDir, "谁调用了 alpha？")).toMatch(/symbols or call relationships/);
+    const docPrompt = await hookOutput("prompt", project, dataDir, "需求文档里的动态页签是怎么设计的？");
+    expect(docPrompt).toMatch(/documentation content/);
+    expect(docPrompt).toMatch(/search_docs/);
 
     setProjectEnabledByKey(dataDir, projectKey(project), false);
     await runtime.maintain();

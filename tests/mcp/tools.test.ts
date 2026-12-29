@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { IndexPipeline } from "../../src/index/pipeline.js";
-import { analyzeCalls, findReferences, getSymbolAt, indexStatus, searchFile, searchSymbol } from "../../src/mcp/tools.js";
+import { analyzeCalls, findReferences, getFileStructure, getSymbolAt, indexStatus, searchDocs, searchFile, searchSymbol } from "../../src/mcp/tools.js";
 import { callTree, locateSymbol, referencesOf } from "../../src/query/resolve.js";
 
 async function write(root: string, relativePath: string, content: string): Promise<void> {
@@ -57,6 +57,23 @@ public class Other {
 }
 `,
     );
+    await write(
+      root,
+      "docs/prd.md",
+      `# 需求总览
+
+本产品管理小组动态与主题。
+
+## 动态页签
+
+动态页签展示最新动态和提醒。
+
+## 主题列表
+
+主题列表只展示主题。
+`,
+    );
+    await write(root, "docs/notes.txt", "纯文本说明\n第二行：动态关键词与备注\n");
     const pipeline = await IndexPipeline.open({ root, storePath: join(data, "index.sqlite"), lockPath: join(data, "index.lock"), rescanIntervalMs: 0 });
     ctx = { pipeline, projectRoot: root };
     await pipeline.ensureFresh();
@@ -70,11 +87,12 @@ public class Other {
   });
 
   it("reports status", async () => {
-    const status = (await indexStatus(ctx)) as { filesIndexed: number; filesPending: number; symbols: number; state: string };
-    expect(status.filesIndexed).toBe(5);
+    const status = (await indexStatus(ctx)) as { filesIndexed: number; filesPending: number; symbols: number; docSections: number; state: string };
+    expect(status.filesIndexed).toBe(7);
     expect(status.filesPending).toBe(0);
     expect(status.state).toBe("ready");
     expect(status.symbols).toBeGreaterThan(10);
+    expect(status.docSections).toBe(4);
   });
 
   it("ranks same-named symbols and narrows by path", async () => {
@@ -156,5 +174,62 @@ public class Other {
     expect(result.files).toEqual(["app/Sample.java", "other/Other.java"]);
     const nested = (await searchFile(ctx, { pattern: "src/**/*.ts" })) as { files: string[] };
     expect(nested.files).toEqual(["src/main.ts", "src/store.ts", "src/util.ts"]);
+  });
+
+  it("searches documentation by keyword with section paths and line numbers", async () => {
+    const result = (await searchDocs(ctx, { query: "动态" })) as {
+      total: number;
+      matches: Array<{ file: string; heading: string; headingPath: string; level: number; line: number; endLine: number; lines: Array<{ line: number; text: string }> }>;
+    };
+    expect(result.matches.map((match) => `${match.file}|${match.heading}|${match.headingPath}|${match.level}|${match.line}-${match.endLine}`).sort()).toEqual(
+      ["docs/notes.txt|||0|1-2", "docs/prd.md|需求总览|需求总览|1|1-4", "docs/prd.md|动态页签|需求总览 > 动态页签|2|5-8"].sort(),
+    );
+    expect(result.total).toBe(3);
+    const prd = result.matches.find((match) => match.heading === "动态页签")!;
+    expect(prd.lines).toEqual([{ line: 5, text: "动态页签" }, { line: 7, text: "动态页签展示最新动态和提醒。" }]);
+
+    // Multiple terms are AND-ed inside the same section; quoted phrases stay one term.
+    const narrowed = (await searchDocs(ctx, { query: "动态 提醒" })) as { total: number; matches: Array<{ heading: string; lines: Array<{ line: number }> }> };
+    expect(narrowed.total).toBe(1);
+    expect(narrowed.matches[0]!.heading).toBe("动态页签");
+    expect(narrowed.matches.some((match) => match.lines.some((line) => line.line === 7))).toBe(true);
+
+    // An ancestor heading in the breadcrumb can satisfy a term; CJK quotes work as phrase delimiters.
+    const parentTerm = (await searchDocs(ctx, { query: "需求总览 提醒" })) as { total: number; matches: Array<{ heading: string; lines: Array<{ line: number; text: string }> }> };
+    expect(parentTerm.matches.map((match) => match.heading)).toEqual(["动态页签"]);
+    expect(parentTerm.matches[0]!.lines[0]).toEqual({ line: 5, text: "需求总览 > 动态页签" });
+    const quoted = (await searchDocs(ctx, { query: "“动态页签展示最新动态”" })) as { total: number; matches: Array<{ heading: string }> };
+    expect(quoted.matches.map((match) => match.heading)).toEqual(["动态页签"]);
+
+    const filtered = (await searchDocs(ctx, { query: "动态", paths: ["docs/notes.txt"] })) as { matches: Array<{ file: string; lines: Array<{ line: number; text: string }> }> };
+    expect(filtered.matches.map((match) => match.file)).toEqual(["docs/notes.txt"]);
+    expect(filtered.matches[0]!.lines).toEqual([{ line: 2, text: "第二行：动态关键词与备注" }]);
+
+    const none = (await searchDocs(ctx, { query: "不存在的词" })) as { matches: unknown[]; hint?: string };
+    expect(none.matches).toEqual([]);
+    expect(none.hint).toBeTruthy();
+  });
+
+  it("returns markdown headings as a nested document outline", async () => {
+    const structure = (await getFileStructure(ctx, { file: "docs/prd.md" })) as {
+      kind: string;
+      language: string;
+      sections: number;
+      outline: Array<{ name: string; kind: string; level: number; line: number; endLine: number; children: Array<{ name: string; line: number; endLine: number }> }>;
+    };
+    expect(structure.kind).toBe("document");
+    expect(structure.language).toBe("markdown");
+    expect(structure.sections).toBe(3);
+    expect(structure.outline).toHaveLength(1);
+    expect(structure.outline[0]).toMatchObject({ name: "需求总览", kind: "heading", level: 1, line: 1, endLine: 11 });
+    expect(structure.outline[0]!.children.map((child) => `${child.name}:${child.line}-${child.endLine}`)).toEqual(["动态页签:5-8", "主题列表:9-11"]);
+
+    const plain = (await getFileStructure(ctx, { file: "docs/notes.txt" })) as { kind: string; outline: unknown[] };
+    expect(plain.kind).toBe("document");
+    expect(plain.outline).toEqual([]);
+
+    const atDoc = (await getSymbolAt(ctx, { file: "docs/prd.md", line: 7, column: 2 })) as { hint?: string; symbol?: unknown };
+    expect(atDoc.symbol).toBeUndefined();
+    expect(atDoc.hint).toMatch(/documentation file/);
   });
 });

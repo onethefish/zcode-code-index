@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { IndexPipeline } from "../../src/index/pipeline.js";
-import { findReferences, getFileStructure, indexStatus, normalizeRelative, searchFile, searchSymbol } from "../../src/mcp/tools.js";
+import { findReferences, getFileStructure, indexStatus, normalizeRelative, searchDocs, searchFile, searchSymbol } from "../../src/mcp/tools.js";
 import { normalizeRoot, toPosix } from "../../src/util/paths.js";
 
 async function write(root: string, relativePath: string, content: string): Promise<void> {
@@ -94,6 +94,18 @@ describe("multi-root IndexPipeline and tools", () => {
       symbols: Array<{ qualifiedName: string; file: string }>;
     };
     expect(symbols.symbols.map((symbol) => symbol.qualifiedName)).toEqual(["extraHelper"]);
+  });
+
+  it("searches documentation across source folders and filters by root label", async () => {
+    await write(rootA, "docs/guide.md", "# A指南\n\n共享关键词 alpha 说明\n");
+    await write(rootB, "docs/guide.md", "# B指南\n\n共享关键词 beta 说明\n");
+    const all = (await searchDocs(ctx, { query: "共享关键词" })) as { total: number; matches: Array<{ file: string; heading: string }> };
+    expect(all.total).toBe(2);
+    expect(all.matches.map((match) => `${match.file}|${match.heading}`).sort()).toEqual(
+      [`${toPosix(join(rootA, "docs/guide.md"))}|A指南`, `${toPosix(join(rootB, "docs/guide.md"))}|B指南`].sort(),
+    );
+    const onlyB = (await searchDocs(ctx, { query: "共享关键词", paths: [`${basename(rootB)}/docs`] })) as { matches: Array<{ file: string }> };
+    expect(onlyB.matches.map((match) => match.file)).toEqual([toPosix(join(rootB, "docs/guide.md"))]);
   });
 
   it("detects touched files in a secondary root and rebuilds them immediately", async () => {

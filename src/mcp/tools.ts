@@ -1,5 +1,7 @@
+import { isDocLang } from "../extract/documents.js";
 import type { IndexPipeline, IndexStatus } from "../index/pipeline.js";
 import type { RefRow, SymbolRow } from "../index/store.js";
+import { buildDocOutline, findDocMatches, splitDocTerms } from "../query/docs.js";
 import { callTree, contextFor, locateSymbol, rangeCovers, referencesOf, resolveRef, type SymbolLocator } from "../query/resolve.js";
 
 export interface ToolContext {
@@ -96,6 +98,7 @@ export async function indexStatus(ctx: ToolContext): Promise<unknown> {
     filesTooLarge: status.filesTooLarge,
     symbols: status.symbols,
     references: status.refs,
+    docSections: status.docSections,
     scannedAgoSeconds: status.scanAgeMs === null ? null : Math.round(status.scanAgeMs / 1000),
     indexedAt: status.indexedAt ? new Date(status.indexedAt).toISOString() : null,
     progress: status.indexing,
@@ -157,6 +160,42 @@ function relevance(symbol: SymbolRow, lower: string): number {
   return score + symbol.name.length / 1000;
 }
 
+/**
+ * Keyword search across indexed documentation (Markdown/MDX and plain text).
+ * Whitespace-separated terms must all occur in the same section (title or body).
+ */
+export async function searchDocs(
+  ctx: ToolContext,
+  input: { query: string; paths?: string[]; limit?: number },
+): Promise<unknown> {
+  const status = await ctx.pipeline.ensureFresh();
+  const query = input.query.trim();
+  const terms = splitDocTerms(query);
+  if (terms.length === 0) return { index: indexSummary(status), error: "Provide one or more keywords to search in documentation." };
+  const limit = clamp(input.limit ?? 20, 1, 200);
+  const prefixes = normalizePrefixes(ctx, input.paths);
+  const rows = ctx.pipeline.store
+    .searchDocSections(
+      terms.map((term) => term.toLowerCase()),
+      prefixes,
+    )
+    .filter((row) => withinPrefixes(row.file, prefixes));
+  const found = findDocMatches(rows, terms, limit);
+  const emptyHint =
+    terms.length > 1
+      ? "No section contains all terms (terms are AND-ed; quote a phrase for exact wording). Try fewer or broader terms."
+      : "No matching documentation section. Indexed docs are Markdown (.md/.markdown/.mdx) and plain text (.txt); use paths to narrow or check index.partial/filesPending.";
+  return {
+    index: indexSummary(status),
+    query,
+    terms,
+    total: found.total,
+    truncated: found.total > found.matches.length,
+    matches: found.matches,
+    ...(found.matches.length === 0 ? { hint: emptyHint } : {}),
+  };
+}
+
 interface OutlineNode {
   name: string;
   kind: string;
@@ -175,7 +214,21 @@ export async function getFileStructure(ctx: ToolContext, input: { file: string }
   if (!row) {
     const listed = ctx.pipeline.listFiles();
     const near = listed.filter((path) => path.toLowerCase().endsWith(file.toLowerCase())).slice(0, 5);
-    return { index: indexSummary(status), file, error: "File is not in the index (unknown language, ignored by git, missing, or not indexed yet).", suggestions: near };
+    return { index: indexSummary(status), file, error: "File is not in the index (unsupported language, ignored by git, missing, or not indexed yet).", suggestions: near };
+  }
+  if (isDocLang(row.lang)) {
+    const sections = ctx.pipeline.store.docSectionsInFile(row.id);
+    const result: Record<string, unknown> = {
+      index: indexSummary(status),
+      file,
+      language: row.lang,
+      kind: "document",
+      status: row.status,
+      sections: sections.length,
+      outline: buildDocOutline(sections),
+    };
+    if (row.status !== "indexed") result.hint = `This file is ${row.status}, so its sections may be missing or stale. Retry after indexing completes or check index_status.`;
+    return result;
   }
   const symbols = ctx.pipeline.store.symbolsInFile(row.id);
   const roots: OutlineNode[] = [];
@@ -209,6 +262,14 @@ export async function getSymbolAt(ctx: ToolContext, input: { file: string; line:
   const row = store.fileByPath(file);
   if (!row) return { index: indexSummary(status), file, error: "File is not in the index." };
   const column = input.column ?? 1;
+  if (isDocLang(row.lang)) {
+    return {
+      index: indexSummary(status),
+      file,
+      position: { line: input.line, column },
+      hint: "This is a documentation file; it has no symbol declarations. Use get_file_structure for its heading outline or search_docs for its text.",
+    };
+  }
   const covering = store
     .symbolsInFile(row.id)
     .filter((symbol) => rangeCovers(symbol, input.line))

@@ -16,12 +16,13 @@ fi
 
 input=$(cat 2>/dev/null) || exit 0
 case "$input" in
-  *定义*|*调用*|*引用*|*谁在用*|*谁使用*|*继承*|*实现类*|*符号*|*调用链*|*跳转* \
+  *定义*|*调用*|*引用*|*谁在用*|*谁使用*|*继承*|*实现类*|*符号*|*调用链*|*跳转*|*文档*|*需求*|*规范*|*设计稿*|*设计文档*|*说明文档*|*方案文档*|*需求文档*|*研发文档*|*接口文档* \
   |*[Dd]efinition*|*[Dd]efined*|*[Dd]eclare*|*[Ww]here\ is*|*[Ww]ho\ calls*|*[Cc]allers* \
   |*[Cc]all\ chain*|*[Cc]all\ graph*|*[Cc]all\ hierarch*|*[Rr]eferences*|*[Uu]sages* \
-  |*[Ii]mplements*|*[Ee]xtends*|*[Ss]ubclass*|*[Ii]nherit*|*[Ss]ymbol*|*[Oo]utline*) ;;
+  |*[Ii]mplements*|*[Ee]xtends*|*[Ss]ubclass*|*[Ii]nherit*|*[Ss]ymbol*|*[Oo]utline* \
+  |*[Dd][Oo][Cc][Ss]*|*[Dd]ocumentation*|*[Rr]equirements*|*[Ss]pec*|*[Rr][Ee][Aa][Dd][Mm][Ee]*|*[Pp][Rr][Dd]*|*[Ww][Ii][Kk][Ii]*|*design[- ]doc*) ;;
   *) exit 0 ;;
 esac
 
-printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"[code-index] This looks like a symbol or call-relationship question: query the index first (analyze_calls for call chains, find_references for usages, search_symbol or get_symbol_at for definitions); fall back to grep only when the index has no answer."}}'
+printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"[code-index] This looks like a symbol, call-relationship or documentation question: query the index first (search_docs for documentation content; analyze_calls for call chains, find_references for usages, search_symbol or get_symbol_at for definitions); fall back to grep only when the index has no answer."}}'
 exit 0

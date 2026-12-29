@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Language, Parser, type Tree } from "web-tree-sitter";
+import { docLangFor } from "./documents.js";
 import { EXTRACTORS } from "./languages/index.js";
 import type { FileIndexData, LanguageExtractor } from "./types.js";
 
@@ -102,4 +103,9 @@ export function extractorFor(filePath: string): LanguageExtractor | undefined {
   if (dot <= slash || dot === filePath.length - 1) return undefined;
   const extension = filePath.slice(dot + 1).toLowerCase();
   return EXTRACTORS.find((extractor) => extractor.extensions.includes(extension));
+}
+
+/** Language id for every indexable file: source languages first, then documentation formats. */
+export function indexableLangFor(filePath: string): string | undefined {
+  return extractorFor(filePath)?.lang ?? docLangFor(filePath);
 }

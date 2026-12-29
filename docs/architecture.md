@@ -12,16 +12,17 @@
 
 ```
 plugin/            静态清单与提示层（manifest、.mcp.json、hooks.json、skill、扩展视图页面）
-src/mcp            会话进程：MCP server（7 个工具）、运行时开关 / 控制文件、hook 子命令
+src/mcp            会话进程：MCP server（8 个工具）、运行时开关 / 控制文件、hook 子命令
 src/extension      ZCode 扩展入口（activate/deactivate、视图工具、命令）
    │ 依赖
 src/admin          索引管理服务：列出 / 开关 / 更新 / 删除（与 MCP 进程共享锁与控制文件）
-src/query          定位符号、解析引用、引用查找、调用树（只读）
+src/query          定位符号、解析引用、引用查找、调用树、文档章节匹配与标题大纲（只读）
 src/index          流水线：文件集扫描 → stamp 差分 → worker 索引 → SQLite；摘要、控制文件
 src/config         按项目开关（settings.json：zcodeProjects + projects 镜像）
 src/projects       ZCode 项目库只读解析（projects / project_roots）、项目上下文解析、登记表（projects.jsonl）
    │ 依赖
-src/extract        tree-sitter 运行时与各语言提取器（纯函数：tree + source → FileIndexData）
+src/extract        tree-sitter 运行时与各语言提取器（纯函数：tree + source → FileIndexData）；
+                   文档提取器 documents.ts（Markdown/MDX 按 ATX 标题切节、txt 整文件一节，纯文本处理不依赖 tree-sitter）
 src/util           路径、日志、原子写
 ```
 
@@ -31,9 +32,9 @@ src/util           路径、日志、原子写
 
 | 状态 | 所有者 | 说明 |
 | --- | --- | --- |
-| 可索引文件集 | `IndexPipeline.scan`（内存，每次扫描重建） | 来自 `git ls-files`，无 git 时目录遍历；只含支持语言的文件，排除二进制与超大文件 |
+| 可索引文件集 | `IndexPipeline.scan`（内存，每次扫描重建） | 来自 `git ls-files`，无 git 时目录遍历；含支持语言的源码文件和 Markdown/MDX/txt 文档，排除二进制与超大文件 |
 | 每文件 stamp（size / mtime / hash / status） | `IndexStore.files`（SQLite，持久） | 唯一事实来源；扫描与优先级检查都以它为准 |
-| 符号 / 引用 / 类型引用 / import | `IndexStore`（SQLite，持久） | 以文件为单位整体替换（`replaceFileData`） |
+| 符号 / 引用 / 类型引用 / import / 文档章节 | `IndexStore`（SQLite，持久） | 以文件为单位整体替换（`replaceFileData`）；文档章节存标题、标题路径、行范围与小写化正文副本供子串检索 |
 | 行计数器 | `IndexPipeline.counters`（内存） | 由写路径的 delta 维护，打开时从库加载；`status()` 只读内存 |
 | 进度 / 状态 | `IndexPipeline.indexing`（内存） | `status()` 产出 `scanning / indexing / ready / error` |
 | 写权 | `<dataDir>/projects/<key>/index.lock` 文件 | 持锁者写库；15 分钟无心跳视为过期 |
@@ -99,6 +100,7 @@ indexing (runIndexing)
 | `refs` | 引用：name、kind（call/type/value/import/extends/implements/new/annotation）、range、receiver、container | (name_lower, kind)、(file_id, line) |
 | `type_uses` | 纯类型提及按 (file_id, name_lower) 聚合计数 | name_lower |
 | `imports` | file_id → module、items | (file_id, module) |
+| `doc_sections` | 文档章节：title/title_lower、path/path_lower（标题面包屑）、level、line、end_line、content_start_line、content/content_lower | (file_id, line) |
 
 `INDEX_VERSION` 变化时整个库清空重建。
 
@@ -115,9 +117,9 @@ indexing (runIndexing)
 ## 主动使用层
 
 - `.mcp.json` 中 `alwaysLoad: true`：工具不进入 ToolSearch 延迟加载。
-- skill `code-index`：工具选择表、规则（先查索引、消歧、partial/stale、confidence 限制、仅声明级）。
-- `SessionStart`：根据索引库是否存在提示“索引可用 / 正在建立”。
-- `UserPromptSubmit`：问题命中调用链 / 引用 / 定义关键词时追加 `additionalContext`。
+- skill `code-index`：工具选择表、规则（先查索引、消歧、partial/stale、confidence 限制、代码仅声明级、文档关键词用 `search_docs`）。
+- `SessionStart`：根据索引库是否存在提示“索引可用 / 正在建立”，并同时指向代码工具与 `search_docs`。
+- `UserPromptSubmit`：问题命中调用链 / 引用 / 定义关键词，或命中文档 / 需求 / PRD / README 等文档关键词时追加 `additionalContext`。
 - hooks 为 POSIX sh：`run-hook.cmd`（cmd/sh 多语言启动器）→ `advise-*` 脚本 → 有 `node` 时调用 `mcp-server.mjs hook …`，否则输出静态提示；任何失败都静默放行（`onError: allow`，退出码 0）。
 
 ## 与 IntelliJ 的对照

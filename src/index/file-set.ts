@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { extractorFor } from "../extract/runtime.js";
+import { indexableLangFor } from "../extract/runtime.js";
 import { toPosix } from "../util/paths.js";
 
 export interface ScannedFile {
@@ -75,7 +75,7 @@ export async function scanFileSet(options: ScanOptions): Promise<ScanResult> {
   const candidates: string[] = [];
   const others: string[] = [];
   for (const path of paths) {
-    if (extractorFor(path)) candidates.push(path);
+    if (indexableLangFor(path)) candidates.push(path);
     else others.push(path);
   }
   const files: ScannedFile[] = [];
@@ -92,7 +92,7 @@ export async function scanFileSet(options: ScanOptions): Promise<ScanResult> {
           tooLarge++;
           continue;
         }
-        files.push({ path, absPath, lang: extractorFor(path)!.lang, size: info.size, mtimeMs: Math.trunc(info.mtimeMs) });
+        files.push({ path, absPath, lang: indexableLangFor(path)!, size: info.size, mtimeMs: Math.trunc(info.mtimeMs) });
       } catch {
         // Vanished between listing and stat (build output, deleted file): skip.
       }

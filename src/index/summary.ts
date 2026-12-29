@@ -10,6 +10,7 @@ export interface IndexSummary {
   filesFailed: number;
   symbols: number;
   refs: number;
+  docSections: number;
   indexedAt: string | null;
   indexVersion: string | null;
   projectRoot: string | null;
@@ -35,6 +36,7 @@ function emptySummary(exists: boolean): IndexSummary {
     filesFailed: 0,
     symbols: 0,
     refs: 0,
+    docSections: 0,
     indexedAt: null,
     indexVersion: null,
     projectRoot: null,
@@ -78,6 +80,12 @@ export function summarizeIndex(projectDir: string): IndexSummary {
       .get() as { total: number; indexed: number | null; pending: number | null; failed: number | null };
     const symbols = (db.prepare("SELECT COUNT(*) AS n FROM symbols").get() as { n: number }).n;
     const refs = (db.prepare("SELECT COUNT(*) AS n FROM refs").get() as { n: number }).n;
+    let docSections = 0;
+    try {
+      docSections = (db.prepare("SELECT COUNT(*) AS n FROM doc_sections").get() as { n: number }).n;
+    } catch {
+      // Index databases created before documentation sections existed have no such table; report 0.
+    }
     const indexedAtMs = Number(meta.get("indexed_at"));
     let projectRoots: string[] = [];
     try {
@@ -94,6 +102,7 @@ export function summarizeIndex(projectDir: string): IndexSummary {
       filesFailed: Number(files.failed ?? 0),
       symbols: Number(symbols),
       refs: Number(refs),
+      docSections: Number(docSections),
       indexedAt: Number.isFinite(indexedAtMs) && indexedAtMs > 0 ? new Date(indexedAtMs).toISOString() : null,
       indexVersion: meta.get("index_version") ?? null,
       projectRoot: meta.get("project_root") ?? null,

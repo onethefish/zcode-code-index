@@ -4140,6 +4140,111 @@ var Parser = class {
   }
 };
 
+// src/extract/documents.ts
+var DOC_LANGUAGES = [
+  { lang: "markdown", extensions: ["md", "markdown", "mdx"] },
+  { lang: "text", extensions: ["txt"] }
+];
+var DOC_LANG_SET = new Set(DOC_LANGUAGES.map((language) => language.lang));
+function docLangFor(filePath) {
+  const dot = filePath.lastIndexOf(".");
+  const slash = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  if (dot <= slash || dot === filePath.length - 1) return void 0;
+  const extension = filePath.slice(dot + 1).toLowerCase();
+  return DOC_LANGUAGES.find((language) => language.extensions.includes(extension))?.lang;
+}
+function isDocLang(lang) {
+  return DOC_LANG_SET.has(lang);
+}
+var HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/;
+var FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
+function extractDocument(lang, source) {
+  const lines = source.split(/\r?\n/);
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  const sections = lang === "markdown" ? markdownSections(lines) : textSections(lines);
+  return { lang, package: "", symbols: [], refs: [], imports: [], sections };
+}
+function markdownSections(lines) {
+  const headings = [];
+  let fence = null;
+  let inComment = false;
+  let frontMatterEnd = -1;
+  if (lines.length > 1 && lines[0].trim() === "---") {
+    for (let index = 1; index < lines.length; index++) {
+      const trimmed = lines[index].trim();
+      if (trimmed === "---" || trimmed === "...") {
+        frontMatterEnd = index;
+        break;
+      }
+    }
+  }
+  for (let index = 0; index < lines.length; index++) {
+    if (index <= frontMatterEnd) continue;
+    const line = lines[index];
+    if (fence) {
+      const closing = new RegExp(`^ {0,3}${escapeRegExp(fence.char)}{${fence.length},}[ \\t]*$`);
+      if (closing.test(line)) fence = null;
+      continue;
+    }
+    if (inComment) {
+      if (line.includes("-->")) inComment = false;
+      continue;
+    }
+    const commentStart = line.indexOf("<!--");
+    if (commentStart >= 0) {
+      if (line.indexOf("-->", commentStart + 4) < 0) inComment = true;
+      continue;
+    }
+    const opened = FENCE_OPEN.exec(line);
+    if (opened) {
+      const marker = opened[1];
+      fence = { char: marker[0], length: marker.length };
+      continue;
+    }
+    const match = HEADING.exec(line);
+    if (!match) continue;
+    const level = match[1].length;
+    let title = (match[2] ?? "").replace(/[ \t]+#+[ \t]*$/, "").trim();
+    if (/^#+$/.test(title)) title = "";
+    headings.push({ level, title, line: index + 1 });
+  }
+  const sections = [];
+  if (headings.length === 0) {
+    if (lines.some((line) => line.trim().length > 0)) addSection(sections, lines, 0, "", "", 1, 1, lines.length);
+    return sections;
+  }
+  const firstHeadingLine = headings[0].line;
+  const preambleStart = frontMatterEnd >= 0 ? frontMatterEnd + 1 : 0;
+  const firstHeadingIndex = firstHeadingLine - 1;
+  if (firstHeadingIndex > preambleStart && lines.slice(preambleStart, firstHeadingIndex).some((line) => line.trim().length > 0)) {
+    addSection(sections, lines, 0, "", "", preambleStart + 1, preambleStart + 1, firstHeadingIndex);
+  }
+  const stack = [];
+  for (let index = 0; index < headings.length; index++) {
+    const heading = headings[index];
+    while (stack.length > 0 && stack[stack.length - 1].level >= heading.level) stack.pop();
+    const path = [...stack.map((item) => item.title), heading.title].filter(Boolean).join(" > ");
+    stack.push(heading);
+    const endLine = index + 1 < headings.length ? headings[index + 1].line - 1 : lines.length;
+    addSection(sections, lines, heading.level, heading.title, path, heading.line, heading.line + 1, endLine);
+  }
+  return sections;
+}
+function textSections(lines) {
+  if (!lines.some((line) => line.trim().length > 0)) return [];
+  return [addSection([], lines, 0, "", "", 1, 1, lines.length)];
+}
+function addSection(sections, lines, level, title, path, line, contentStartLine, endLine) {
+  const startIndex = Math.max(0, contentStartLine - 1);
+  const content = lines.slice(startIndex, endLine).join("\n");
+  const section = { level, title, path, line, endLine, contentStartLine, content };
+  sections.push(section);
+  return section;
+}
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 // src/extract/util.ts
 var COMMENT_TYPES = /* @__PURE__ */ new Set([
   "comment",
@@ -7122,10 +7227,13 @@ function extractorFor(filePath) {
   const extension = filePath.slice(dot + 1).toLowerCase();
   return EXTRACTORS.find((extractor) => extractor.extensions.includes(extension));
 }
+function indexableLangFor(filePath) {
+  return extractorFor(filePath)?.lang ?? docLangFor(filePath);
+}
 
 // src/index/store.ts
 import { DatabaseSync } from "node:sqlite";
-var INDEX_VERSION = "1";
+var INDEX_VERSION = "2";
 var SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
@@ -7191,6 +7299,22 @@ CREATE TABLE IF NOT EXISTS imports (
   items TEXT NOT NULL,
   PRIMARY KEY (file_id, module)
 );
+CREATE TABLE IF NOT EXISTS doc_sections (
+  id INTEGER PRIMARY KEY,
+  file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  ordinal INTEGER NOT NULL,
+  level INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  title_lower TEXT NOT NULL,
+  path TEXT NOT NULL,
+  path_lower TEXT NOT NULL,
+  line INTEGER NOT NULL,
+  end_line INTEGER NOT NULL,
+  content_start_line INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  content_lower TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS doc_sections_file ON doc_sections(file_id, line);
 `;
 var IndexStore = class {
   db;
@@ -7237,7 +7361,7 @@ var IndexStore = class {
   /** Drops every row while keeping the database file (used on version mismatch). */
   clear() {
     this.transaction(() => {
-      for (const table of ["symbols", "refs", "type_uses", "imports", "files"]) this.db.exec(`DELETE FROM ${table}`);
+      for (const table of ["symbols", "refs", "type_uses", "imports", "doc_sections", "files"]) this.db.exec(`DELETE FROM ${table}`);
     });
   }
   upsertFile(file) {
@@ -7281,15 +7405,16 @@ var IndexStore = class {
   fileByPath(path) {
     return this.db.prepare("SELECT id, package, lang, status FROM files WHERE path = ?").get(path);
   }
-  /** Deletes files and their data; returns how many symbols/refs went with them. */
+  /** Deletes files and their data; returns how many symbols/refs/sections went with them. */
   removeFiles(ids) {
-    if (ids.length === 0) return { symbols: 0, refs: 0 };
+    if (ids.length === 0) return { symbols: 0, refs: 0, sections: 0 };
     const placeholders = ids.map(() => "?").join(", ");
     const symbols = this.db.prepare(`SELECT COUNT(*) AS n FROM symbols WHERE file_id IN (${placeholders})`).get(...ids).n;
     const refs = this.db.prepare(`SELECT COUNT(*) AS n FROM refs WHERE file_id IN (${placeholders})`).get(...ids).n;
+    const sections = this.db.prepare(`SELECT COUNT(*) AS n FROM doc_sections WHERE file_id IN (${placeholders})`).get(...ids).n;
     const stmt = this.db.prepare("DELETE FROM files WHERE id = ?");
     for (const id of ids) stmt.run(id);
-    return { symbols: Number(symbols), refs: Number(refs) };
+    return { symbols: Number(symbols), refs: Number(refs), sections: Number(sections) };
   }
   pendingCount() {
     return this.db.prepare("SELECT COUNT(*) AS n FROM files WHERE status = 'pending'").get().n;
@@ -7331,14 +7456,17 @@ var IndexStore = class {
   replaceFileData(fileId, data, contentHash) {
     const symbolsBefore = this.db.prepare("SELECT COUNT(*) AS n FROM symbols WHERE file_id = ?").get(fileId).n;
     const refsBefore = this.db.prepare("SELECT COUNT(*) AS n FROM refs WHERE file_id = ?").get(fileId).n;
+    const sectionsBefore = this.db.prepare("SELECT COUNT(*) AS n FROM doc_sections WHERE file_id = ?").get(fileId).n;
     const deleteSymbols = this.db.prepare("DELETE FROM symbols WHERE file_id = ?");
     const deleteRefs = this.db.prepare("DELETE FROM refs WHERE file_id = ?");
     const deleteTypeUses = this.db.prepare("DELETE FROM type_uses WHERE file_id = ?");
     const deleteImports = this.db.prepare("DELETE FROM imports WHERE file_id = ?");
+    const deleteSections = this.db.prepare("DELETE FROM doc_sections WHERE file_id = ?");
     deleteSymbols.run(fileId);
     deleteRefs.run(fileId);
     deleteTypeUses.run(fileId);
     deleteImports.run(fileId);
+    deleteSections.run(fileId);
     const insertSymbol = this.db.prepare(
       `INSERT INTO symbols(file_id, name, name_lower, kind, container, qualified_name, line, col, end_line, end_col, signature, doc, modifiers)
        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -7392,6 +7520,28 @@ var IndexStore = class {
     for (const [nameLower, { name: name2, count }] of typeUses) insertTypeUse.run(fileId, name2, nameLower, count);
     const insertImport = this.db.prepare("INSERT OR REPLACE INTO imports(file_id, module, items) VALUES(?, ?, ?)");
     for (const imp of data.imports) insertImport.run(fileId, imp.module, JSON.stringify(imp.items));
+    const insertSection = this.db.prepare(
+      `INSERT INTO doc_sections(file_id, ordinal, level, title, title_lower, path, path_lower, line, end_line, content_start_line, content, content_lower)
+       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const sections = data.sections ?? [];
+    for (let index = 0; index < sections.length; index++) {
+      const section = sections[index];
+      insertSection.run(
+        fileId,
+        index,
+        section.level,
+        section.title,
+        section.title.toLowerCase(),
+        section.path,
+        section.path.toLowerCase(),
+        section.line,
+        section.endLine,
+        section.contentStartLine,
+        section.content,
+        section.content.toLowerCase()
+      );
+    }
     this.db.prepare("UPDATE files SET package = ?, content_hash = ?, status = 'indexed', error = NULL, indexed_at = ? WHERE id = ?").run(
       data.package ?? "",
       contentHash,
@@ -7400,7 +7550,8 @@ var IndexStore = class {
     );
     return {
       symbols: data.symbols.length - Number(symbolsBefore),
-      refs: insertedRefs - Number(refsBefore)
+      refs: insertedRefs - Number(refsBefore),
+      sections: sections.length - Number(sectionsBefore)
     };
   }
   counts() {
@@ -7413,14 +7564,39 @@ var IndexStore = class {
     ).get();
     const symbols = this.db.prepare("SELECT COUNT(*) AS n FROM symbols").get().n;
     const refs = this.db.prepare("SELECT COUNT(*) AS n FROM refs").get().n;
+    const sections = this.db.prepare("SELECT COUNT(*) AS n FROM doc_sections").get().n;
     return {
       files: Number(files.total),
       indexed: Number(files.indexed ?? 0),
       pending: Number(files.pending ?? 0),
       failed: Number(files.failed ?? 0),
       symbols,
-      refs
+      refs,
+      sections
     };
+  }
+  /** Every section of one documentation file, in document order. */
+  docSectionsInFile(fileId) {
+    return this.mapDocSections(
+      this.db.prepare(`${DOC_SECTION_SELECT} WHERE s.file_id = ? ORDER BY s.line, s.ordinal`).all(fileId)
+    );
+  }
+  /**
+   * Sections whose title, heading breadcrumb or body contains every given term
+   * (terms must already be lower-cased). Optional path prefixes narrow in SQL.
+   */
+  searchDocSections(termsLower, prefixes = []) {
+    if (termsLower.length === 0) return [];
+    const conditions = termsLower.map(() => "(instr(s.title_lower, ?) > 0 OR instr(s.path_lower, ?) > 0 OR instr(s.content_lower, ?) > 0)").join(" AND ");
+    const parameters = termsLower.flatMap((term) => [term, term, term]);
+    let filter = "";
+    if (prefixes.length > 0) {
+      filter = ` AND (${prefixes.map(() => "(f.path = ? OR f.path LIKE ? ESCAPE '\\')").join(" OR ")})`;
+      for (const prefix of prefixes) parameters.push(prefix, `${escapeLike(prefix)}/%`);
+    }
+    return this.mapDocSections(
+      this.db.prepare(`${DOC_SECTION_SELECT} WHERE ${conditions}${filter} ORDER BY f.path, s.line, s.ordinal`).all(...parameters)
+    );
   }
   symbolsByNameLower(nameLower) {
     return this.mapSymbols(this.db.prepare(`${SYMBOL_SELECT} WHERE s.name_lower = ? ORDER BY length(s.name), s.qualified_name`).all(nameLower));
@@ -7513,11 +7689,28 @@ var IndexStore = class {
       container: String(row.container)
     }));
   }
+  mapDocSections(statements) {
+    return statements.map((row) => ({
+      id: Number(row.id),
+      fileId: Number(row.file_id),
+      file: String(row.file),
+      ordinal: Number(row.ordinal),
+      level: Number(row.level),
+      title: String(row.title),
+      path: String(row.path),
+      line: Number(row.line),
+      endLine: Number(row.end_line),
+      contentStartLine: Number(row.content_start_line),
+      content: String(row.content)
+    }));
+  }
 };
 var SYMBOL_SELECT = `SELECT s.id, s.file_id, f.path AS file, s.name, s.kind, s.container, s.qualified_name, s.line, s.col, s.end_line, s.end_col, s.signature, s.doc, s.modifiers
                        FROM symbols s JOIN files f ON f.id = s.file_id`;
 var REF_SELECT = `SELECT r.file_id, f.path AS file, r.name, r.kind, r.line, r.col, r.end_line, r.end_col, r.receiver, r.container
                     FROM refs r JOIN files f ON f.id = r.file_id`;
+var DOC_SECTION_SELECT = `SELECT s.id, s.file_id, f.path AS file, s.ordinal, s.level, s.title, s.path, s.line, s.end_line, s.content_start_line, s.content
+                            FROM doc_sections s JOIN files f ON f.id = s.file_id`;
 function escapeLike(text) {
   return text.replace(/[\\%_]/g, (character) => `\\${character}`);
 }
@@ -7573,7 +7766,7 @@ async function scanFileSet(options) {
   const candidates = [];
   const others = [];
   for (const path of paths) {
-    if (extractorFor(path)) candidates.push(path);
+    if (indexableLangFor(path)) candidates.push(path);
     else others.push(path);
   }
   const files = [];
@@ -7590,7 +7783,7 @@ async function scanFileSet(options) {
           tooLarge++;
           continue;
         }
-        files.push({ path, absPath, lang: extractorFor(path).lang, size: info2.size, mtimeMs: Math.trunc(info2.mtimeMs) });
+        files.push({ path, absPath, lang: indexableLangFor(path), size: info2.size, mtimeMs: Math.trunc(info2.mtimeMs) });
       } catch {
       }
     }
@@ -7656,11 +7849,7 @@ async function engine() {
 async function indexFiles(files, engineFactory = engine) {
   const results = [];
   let treeSitter;
-  try {
-    treeSitter = await engineFactory();
-  } catch (error) {
-    return files.map((file) => ({ fileId: file.fileId, path: file.absPath, outcome: "error", error: describe(error), bytes: 0, elapsedMs: 0 }));
-  }
+  let engineError;
   for (const file of files) {
     const started = performance.now();
     try {
@@ -7670,10 +7859,25 @@ async function indexFiles(files, engineFactory = engine) {
         results.push({ fileId: file.fileId, path: file.absPath, outcome: "skipped", bytes, elapsedMs: 0 });
         continue;
       }
-      const extractor = extractors.get(file.lang);
-      if (!extractor) throw new Error(`no extractor for language ${file.lang}`);
       const source = raw.toString("utf8");
-      const data = await treeSitter.indexSource(extractor, source.charCodeAt(0) === 65279 ? source.slice(1) : source);
+      const text = source.charCodeAt(0) === 65279 ? source.slice(1) : source;
+      let data;
+      if (isDocLang(file.lang)) {
+        data = extractDocument(file.lang, text);
+      } else {
+        const extractor = extractors.get(file.lang);
+        if (!extractor) throw new Error(`no extractor for language ${file.lang}`);
+        if (!treeSitter) {
+          if (engineError) throw new Error(engineError);
+          try {
+            treeSitter = await engineFactory();
+          } catch (error) {
+            engineError = describe(error);
+            throw error;
+          }
+        }
+        data = await treeSitter.indexSource(extractor, text);
+      }
       results.push({
         fileId: file.fileId,
         path: file.absPath,
@@ -7931,7 +8135,7 @@ var IndexPipeline = class _IndexPipeline {
   running = null;
   indexing = null;
   lockHeld = false;
-  counters = { files: 0, indexed: 0, pending: 0, failed: 0, symbols: 0, refs: 0 };
+  counters = { files: 0, indexed: 0, pending: 0, failed: 0, symbols: 0, refs: 0, sections: 0 };
   scannedAt = null;
   indexedAt = null;
   closed = false;
@@ -7983,6 +8187,7 @@ var IndexPipeline = class _IndexPipeline {
       filesTooLarge: this.scan?.tooLarge ?? 0,
       symbols: this.counters.symbols,
       refs: this.counters.refs,
+      docSections: this.counters.sections,
       scannedAt: this.scannedAt,
       scanAgeMs: this.scannedAt ? Date.now() - this.scannedAt : null,
       indexedAt: this.indexedAt,
@@ -8082,8 +8287,8 @@ var IndexPipeline = class _IndexPipeline {
   }
   /** The file's scan data and stored stamp when it is new or its size/mtime differ from the stamp. */
   changedOnDisk(relative2) {
-    const extractor = extractorFor(relative2);
-    if (!extractor) return void 0;
+    const lang = indexableLangFor(relative2);
+    if (!lang) return void 0;
     const absPath = this.absolutePathOf(relative2);
     let info2;
     try {
@@ -8094,8 +8299,8 @@ var IndexPipeline = class _IndexPipeline {
     if (!info2.isFile() || info2.size > this.maxFileSizeBytes) return void 0;
     const stamp = this.store.fileStamp(relative2);
     const mtimeMs = Math.trunc(info2.mtimeMs);
-    if (stamp && stamp.lang === extractor.lang && stamp.size === info2.size && stamp.mtimeMs === mtimeMs) return void 0;
-    return { file: { path: relative2, absPath, lang: extractor.lang, size: info2.size, mtimeMs }, stamp };
+    if (stamp && stamp.lang === lang && stamp.size === info2.size && stamp.mtimeMs === mtimeMs) return void 0;
+    return { file: { path: relative2, absPath, lang, size: info2.size, mtimeMs }, stamp };
   }
   /**
    * Brings the index up to date the way IDEs do before answering a query: a scan
@@ -8172,7 +8377,15 @@ var IndexPipeline = class _IndexPipeline {
   }
   loadCounters() {
     const counts = this.store.counts();
-    this.counters = { files: counts.files, indexed: counts.indexed, pending: counts.pending, failed: counts.failed, symbols: counts.symbols, refs: counts.refs };
+    this.counters = {
+      files: counts.files,
+      indexed: counts.indexed,
+      pending: counts.pending,
+      failed: counts.failed,
+      symbols: counts.symbols,
+      refs: counts.refs,
+      sections: counts.sections
+    };
   }
   fail(error, stage) {
     this.fatalError = describe3(error);
@@ -8218,7 +8431,7 @@ var IndexPipeline = class _IndexPipeline {
       if (stamp.status === "indexed") removedIndexed++;
       else if (stamp.status === "error") removedFailed++;
     }
-    let removedCounts = { symbols: 0, refs: 0 };
+    let removedCounts = { symbols: 0, refs: 0, sections: 0 };
     if (removed.length > 0 || dirty.length > 0) {
       this.store.transaction(() => {
         removedCounts = this.store.removeFiles(removed);
@@ -8230,6 +8443,7 @@ var IndexPipeline = class _IndexPipeline {
     this.counters.failed -= previouslyFailed + removedFailed;
     this.counters.symbols -= removedCounts.symbols;
     this.counters.refs -= removedCounts.refs;
+    this.counters.sections -= removedCounts.sections;
     this.counters.pending = this.store.pendingCount();
     this.log.info("scan complete", {
       via: scan.via,
@@ -8339,6 +8553,7 @@ var IndexPipeline = class _IndexPipeline {
           const delta = this.store.replaceFileData(result.fileId, result.data, result.contentHash ?? null);
           this.counters.symbols += delta.symbols;
           this.counters.refs += delta.refs;
+          this.counters.sections += delta.sections;
           this.counters.indexed++;
           this.counters.pending--;
         } else if (result.outcome === "skipped") {
@@ -8498,6 +8713,7 @@ function emptySummary(exists) {
     filesFailed: 0,
     symbols: 0,
     refs: 0,
+    docSections: 0,
     indexedAt: null,
     indexVersion: null,
     projectRoot: null,
@@ -8533,6 +8749,11 @@ function summarizeIndex(projectDir) {
     ).get();
     const symbols = db.prepare("SELECT COUNT(*) AS n FROM symbols").get().n;
     const refs = db.prepare("SELECT COUNT(*) AS n FROM refs").get().n;
+    let docSections = 0;
+    try {
+      docSections = db.prepare("SELECT COUNT(*) AS n FROM doc_sections").get().n;
+    } catch {
+    }
     const indexedAtMs = Number(meta.get("indexed_at"));
     let projectRoots = [];
     try {
@@ -8549,6 +8770,7 @@ function summarizeIndex(projectDir) {
       filesFailed: Number(files.failed ?? 0),
       symbols: Number(symbols),
       refs: Number(refs),
+      docSections: Number(docSections),
       indexedAt: Number.isFinite(indexedAtMs) && indexedAtMs > 0 ? new Date(indexedAtMs).toISOString() : null,
       indexVersion: meta.get("index_version") ?? null,
       projectRoot: meta.get("project_root") ?? null,
@@ -8875,7 +9097,8 @@ var IndexAdminService = class {
         filesPending: job.filesPending,
         filesFailed: job.filesFailed,
         symbols: job.symbols,
-        refs: job.refs
+        refs: job.refs,
+        docSections: job.docSections
       } : summary;
       const rootKeys = entry.roots.map((item) => item.key);
       const enabled = entry.projectId ? projectEnabledFromSettings(settings, entry.projectId, rootKeys) : entry.roots[0] ? projectEnabledFromSettings(settings, null, [entry.roots[0].key]) : true;
@@ -8946,6 +9169,7 @@ var IndexAdminService = class {
       filesFailed: 0,
       symbols: 0,
       refs: 0,
+      docSections: 0,
       progress: null,
       error: null
     };
@@ -9062,6 +9286,7 @@ var IndexAdminService = class {
         job.snapshot.filesFailed = counts.failed;
         job.snapshot.symbols = counts.symbols;
         job.snapshot.refs = counts.refs;
+        job.snapshot.docSections = counts.sections;
         job.snapshot.progress = status.indexing ? { done: status.indexing.done, total: status.indexing.total, filesPerSecond: status.indexing.filesPerSecond } : null;
         job.snapshot.phase = status.error ? "error" : status.state === "ready" && counts.pending > 0 ? "waiting" : status.state;
         if (status.error) throw new Error(status.error);

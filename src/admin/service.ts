@@ -35,6 +35,7 @@ export interface JobSnapshot {
   filesFailed: number;
   symbols: number;
   refs: number;
+  docSections: number;
   progress: { done: number; total: number; filesPerSecond: number } | null;
   error: string | null;
 }
@@ -300,6 +301,7 @@ export class IndexAdminService {
               filesFailed: job.filesFailed,
               symbols: job.symbols,
               refs: job.refs,
+              docSections: job.docSections,
             }
           : summary;
       const rootKeys = entry.roots.map((item) => item.key);
@@ -377,6 +379,7 @@ export class IndexAdminService {
       filesFailed: 0,
       symbols: 0,
       refs: 0,
+      docSections: 0,
       progress: null,
       error: null,
     };
@@ -501,6 +504,7 @@ export class IndexAdminService {
         job.snapshot.filesFailed = counts.failed;
         job.snapshot.symbols = counts.symbols;
         job.snapshot.refs = counts.refs;
+        job.snapshot.docSections = counts.sections;
         job.snapshot.progress = status.indexing
           ? { done: status.indexing.done, total: status.indexing.total, filesPerSecond: status.indexing.filesPerSecond }
           : null;

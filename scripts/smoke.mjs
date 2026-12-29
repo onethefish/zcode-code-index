@@ -55,7 +55,21 @@ public class Service {
 }
 `,
   );
-  await write("docs/readme.md", "# docs\n");
+  await write(
+    "docs/readme.md",
+    `# Docs
+
+Overview of the smoke project.
+
+## Dynamic tabs
+
+动态页签展示最新动态和提醒。
+
+## Other
+
+Unrelated section.
+`,
+  );
   return dir;
 }
 
@@ -116,7 +130,7 @@ try {
   const names = tools.tools.map((tool) => tool.name).sort();
   check(
     JSON.stringify(names) ===
-      JSON.stringify(["analyze_calls", "find_references", "get_file_structure", "get_symbol_at", "index_status", "search_file", "search_symbol"]),
+      JSON.stringify(["analyze_calls", "find_references", "get_file_structure", "get_symbol_at", "index_status", "search_docs", "search_file", "search_symbol"]),
     `tools/list -> ${names.join(", ")}`,
   );
 
@@ -127,8 +141,9 @@ try {
     if (status.filesPending === 0 && status.filesIndexed > 0) break;
     await new Promise((r) => setTimeout(r, 100));
   }
-  check(status.filesIndexed >= 4 && status.filesPending === 0, `index_status -> ${status.filesIndexed} indexed, ${status.filesPending} pending, worker=${status.workerMode}`);
+  check(status.filesIndexed >= 5 && status.filesPending === 0, `index_status -> ${status.filesIndexed} indexed, ${status.filesPending} pending, worker=${status.workerMode}`);
   check(status.workerMode === "workers", "indexing ran in worker threads");
+  check(status.docSections >= 3, `index_status docs -> ${status.docSections} doc sections`);
 
   const search = text(await request("tools/call", { name: "search_symbol", arguments: { query: "beta" } }));
   check(search.symbols.length === 1 && search.symbols[0].file === "src/util.ts", `search_symbol beta -> ${search.symbols[0]?.qualifiedName} @ ${search.symbols[0]?.file}:${search.symbols[0]?.line}`);
@@ -155,6 +170,17 @@ try {
 
   const files = text(await request("tools/call", { name: "search_file", arguments: { pattern: "*.ts" } }));
   check(JSON.stringify(files.files) === JSON.stringify(["src/main.ts", "src/store.ts", "src/util.ts"]), `search_file *.ts -> ${files.files.join(", ")}`);
+
+  const docs = text(await request("tools/call", { name: "search_docs", arguments: { query: "动态 提醒" } }));
+  check(
+    docs.matches.length === 1 && docs.matches[0].file === "docs/readme.md" && docs.matches[0].heading === "Dynamic tabs" && docs.matches[0].headingPath === "Docs > Dynamic tabs",
+    `search_docs 动态 提醒 -> ${docs.matches.map((m) => `${m.heading}@${m.file}:${m.line}`).join(", ")}`,
+  );
+  const docOutline = text(await request("tools/call", { name: "get_file_structure", arguments: { file: "docs/readme.md" } }));
+  check(
+    docOutline.kind === "document" && docOutline.outline.length === 1 && docOutline.outline[0].children.length === 2,
+    `get_file_structure docs/readme.md -> ${docOutline.outline.map((n) => `${n.name}(${n.children.length})`).join(", ")}`,
+  );
 
   // Restart on the same data dir: the stored index must be reused without re-indexing.
   reader.close();
@@ -254,9 +280,17 @@ try {
     let out = "";
     p.stdout.on("data", (c) => (out += String(c)));
     p.on("close", () => done(out));
-    p.stdin.end(`${JSON.stringify({ cwd: project, prompt: "帮我改一下 README 的措辞" })}\n`);
+    p.stdin.end(`${JSON.stringify({ cwd: project, prompt: "帮我调整一下页面颜色" })}\n`);
   });
   check(quiet.trim() === "", "hook prompt stays silent for unrelated prompts");
+  const docPromptOut = await new Promise((done) => {
+    const p = spawn(process.execPath, [serverPath, "hook", "prompt"], { env: hookEnv, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", (c) => (out += String(c)));
+    p.on("close", () => done(out));
+    p.stdin.end(`${JSON.stringify({ cwd: project, prompt: "需求文档里的动态页签是怎么设计的？" })}\n`);
+  });
+  check(/search_docs/.test(JSON.parse(docPromptOut).hookSpecificOutput?.additionalContext || ""), "hook prompt matches documentation question");
 
   // The sh wrappers used by hooks.json.
   const hooksDir = join(root, "plugins", "zcode-code-index", "hooks");
@@ -286,7 +320,7 @@ try {
   const viewDefs = new Map();
   const commandHandlers = new Map();
   const fakeCtx = {
-    extension: { id: "zcode-code-index@smoke", version: "0.3.0", path: pluginDir, dataPath: dataDir },
+    extension: { id: "zcode-code-index@smoke", version: "0.4.0", path: pluginDir, dataPath: dataDir },
     log: { info() {}, warn() {}, error() {} },
     commands: { register(id, handler) { commandHandlers.set(id, handler); return { dispose() {} }; } },
     views: {

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { ExtractRuntime } from "../extract/runtime.js";
+import { extractDocument, isDocLang } from "../extract/documents.js";
 import { EXTRACTORS } from "../extract/languages/index.js";
 import type { FileResult, IndexTaskFile } from "./protocol.js";
 
@@ -24,11 +25,7 @@ async function engine(): Promise<ExtractRuntime> {
 export async function indexFiles(files: IndexTaskFile[], engineFactory: () => Promise<ExtractRuntime> = engine): Promise<FileResult[]> {
   const results: FileResult[] = [];
   let treeSitter: ExtractRuntime | undefined;
-  try {
-    treeSitter = await engineFactory();
-  } catch (error) {
-    return files.map((file) => ({ fileId: file.fileId, path: file.absPath, outcome: "error", error: describe(error), bytes: 0, elapsedMs: 0 }));
-  }
+  let engineError: string | undefined;
   for (const file of files) {
     const started = performance.now();
     try {
@@ -38,11 +35,27 @@ export async function indexFiles(files: IndexTaskFile[], engineFactory: () => Pr
         results.push({ fileId: file.fileId, path: file.absPath, outcome: "skipped", bytes, elapsedMs: 0 });
         continue;
       }
-      const extractor = extractors.get(file.lang);
-      if (!extractor) throw new Error(`no extractor for language ${file.lang}`);
       const source = raw.toString("utf8");
       // A BOM would shift every column by one; drop it before parsing.
-      const data = await treeSitter.indexSource(extractor, source.charCodeAt(0) === 0xfeff ? source.slice(1) : source);
+      const text = source.charCodeAt(0) === 0xfeff ? source.slice(1) : source;
+      let data;
+      if (isDocLang(file.lang)) {
+        // Documentation extraction is plain text processing; tree-sitter is not needed.
+        data = extractDocument(file.lang, text);
+      } else {
+        const extractor = extractors.get(file.lang);
+        if (!extractor) throw new Error(`no extractor for language ${file.lang}`);
+        if (!treeSitter) {
+          if (engineError) throw new Error(engineError);
+          try {
+            treeSitter = await engineFactory();
+          } catch (error) {
+            engineError = describe(error);
+            throw error;
+          }
+        }
+        data = await treeSitter.indexSource(extractor, text);
+      }
       results.push({
         fileId: file.fileId,
         path: file.absPath,

@@ -3959,6 +3959,104 @@ var Parser = class {
   }
 };
 
+// src/extract/documents.ts
+var DOC_LANGUAGES = [
+  { lang: "markdown", extensions: ["md", "markdown", "mdx"] },
+  { lang: "text", extensions: ["txt"] }
+];
+var DOC_LANG_SET = new Set(DOC_LANGUAGES.map((language) => language.lang));
+function isDocLang(lang) {
+  return DOC_LANG_SET.has(lang);
+}
+var HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/;
+var FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
+function extractDocument(lang, source) {
+  const lines = source.split(/\r?\n/);
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  const sections = lang === "markdown" ? markdownSections(lines) : textSections(lines);
+  return { lang, package: "", symbols: [], refs: [], imports: [], sections };
+}
+function markdownSections(lines) {
+  const headings = [];
+  let fence = null;
+  let inComment = false;
+  let frontMatterEnd = -1;
+  if (lines.length > 1 && lines[0].trim() === "---") {
+    for (let index = 1; index < lines.length; index++) {
+      const trimmed = lines[index].trim();
+      if (trimmed === "---" || trimmed === "...") {
+        frontMatterEnd = index;
+        break;
+      }
+    }
+  }
+  for (let index = 0; index < lines.length; index++) {
+    if (index <= frontMatterEnd) continue;
+    const line = lines[index];
+    if (fence) {
+      const closing = new RegExp(`^ {0,3}${escapeRegExp(fence.char)}{${fence.length},}[ \\t]*$`);
+      if (closing.test(line)) fence = null;
+      continue;
+    }
+    if (inComment) {
+      if (line.includes("-->")) inComment = false;
+      continue;
+    }
+    const commentStart = line.indexOf("<!--");
+    if (commentStart >= 0) {
+      if (line.indexOf("-->", commentStart + 4) < 0) inComment = true;
+      continue;
+    }
+    const opened = FENCE_OPEN.exec(line);
+    if (opened) {
+      const marker = opened[1];
+      fence = { char: marker[0], length: marker.length };
+      continue;
+    }
+    const match = HEADING.exec(line);
+    if (!match) continue;
+    const level = match[1].length;
+    let title = (match[2] ?? "").replace(/[ \t]+#+[ \t]*$/, "").trim();
+    if (/^#+$/.test(title)) title = "";
+    headings.push({ level, title, line: index + 1 });
+  }
+  const sections = [];
+  if (headings.length === 0) {
+    if (lines.some((line) => line.trim().length > 0)) addSection(sections, lines, 0, "", "", 1, 1, lines.length);
+    return sections;
+  }
+  const firstHeadingLine = headings[0].line;
+  const preambleStart = frontMatterEnd >= 0 ? frontMatterEnd + 1 : 0;
+  const firstHeadingIndex = firstHeadingLine - 1;
+  if (firstHeadingIndex > preambleStart && lines.slice(preambleStart, firstHeadingIndex).some((line) => line.trim().length > 0)) {
+    addSection(sections, lines, 0, "", "", preambleStart + 1, preambleStart + 1, firstHeadingIndex);
+  }
+  const stack = [];
+  for (let index = 0; index < headings.length; index++) {
+    const heading = headings[index];
+    while (stack.length > 0 && stack[stack.length - 1].level >= heading.level) stack.pop();
+    const path = [...stack.map((item) => item.title), heading.title].filter(Boolean).join(" > ");
+    stack.push(heading);
+    const endLine = index + 1 < headings.length ? headings[index + 1].line - 1 : lines.length;
+    addSection(sections, lines, heading.level, heading.title, path, heading.line, heading.line + 1, endLine);
+  }
+  return sections;
+}
+function textSections(lines) {
+  if (!lines.some((line) => line.trim().length > 0)) return [];
+  return [addSection([], lines, 0, "", "", 1, 1, lines.length)];
+}
+function addSection(sections, lines, level, title, path, line, contentStartLine, endLine) {
+  const startIndex = Math.max(0, contentStartLine - 1);
+  const content = lines.slice(startIndex, endLine).join("\n");
+  const section = { level, title, path, line, endLine, contentStartLine, content };
+  sections.push(section);
+  return section;
+}
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 // src/extract/util.ts
 var COMMENT_TYPES = /* @__PURE__ */ new Set([
   "comment",
@@ -6946,11 +7044,7 @@ async function engine() {
 async function indexFiles(files, engineFactory = engine) {
   const results = [];
   let treeSitter;
-  try {
-    treeSitter = await engineFactory();
-  } catch (error) {
-    return files.map((file) => ({ fileId: file.fileId, path: file.absPath, outcome: "error", error: describe(error), bytes: 0, elapsedMs: 0 }));
-  }
+  let engineError;
   for (const file of files) {
     const started = performance.now();
     try {
@@ -6960,10 +7054,25 @@ async function indexFiles(files, engineFactory = engine) {
         results.push({ fileId: file.fileId, path: file.absPath, outcome: "skipped", bytes, elapsedMs: 0 });
         continue;
       }
-      const extractor = extractors.get(file.lang);
-      if (!extractor) throw new Error(`no extractor for language ${file.lang}`);
       const source = raw.toString("utf8");
-      const data = await treeSitter.indexSource(extractor, source.charCodeAt(0) === 65279 ? source.slice(1) : source);
+      const text = source.charCodeAt(0) === 65279 ? source.slice(1) : source;
+      let data;
+      if (isDocLang(file.lang)) {
+        data = extractDocument(file.lang, text);
+      } else {
+        const extractor = extractors.get(file.lang);
+        if (!extractor) throw new Error(`no extractor for language ${file.lang}`);
+        if (!treeSitter) {
+          if (engineError) throw new Error(engineError);
+          try {
+            treeSitter = await engineFactory();
+          } catch (error) {
+            engineError = describe(error);
+            throw error;
+          }
+        }
+        data = await treeSitter.indexSource(extractor, text);
+      }
       results.push({
         fileId: file.fileId,
         path: file.absPath,

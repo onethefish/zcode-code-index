@@ -47,14 +47,15 @@ describe("IndexPipeline", () => {
   it("indexes the file set once and reports status", () => {
     const status = pipeline.status();
     expect(status.state).toBe("ready");
-    expect(status.filesDiscovered).toBe(2);
-    expect(status.filesIndexed).toBe(2);
+    expect(status.filesDiscovered).toBe(3);
+    expect(status.filesIndexed).toBe(3);
     expect(status.filesPending).toBe(0);
     expect(status.filesFailed).toBe(0);
+    expect(status.docSections).toBe(1);
     expect(status.workerMode).toBe("inline");
     expect(status.lock).toBeNull();
-    // node_modules is skipped by the directory walk; README.md has no language.
-    expect([...pipeline.store.fileStamps().keys()].sort()).toEqual(["src/a.ts", "src/b.ts"]);
+    // node_modules is skipped by the directory walk; README.md is indexed as a document.
+    expect([...pipeline.store.fileStamps().keys()].sort()).toEqual(["README.md", "src/a.ts", "src/b.ts"]);
     expect(pipeline.store.symbolsByNameLower("beta").map((symbol) => [symbol.qualifiedName, symbol.file])).toEqual([
       ["beta", "src/b.ts"],
     ]);
@@ -81,8 +82,8 @@ describe("IndexPipeline", () => {
     await pipeline.ensureFresh();
     expect(await pipeline.waitUntilComplete(30_000)).toBe(true);
     const status = pipeline.status();
-    expect(status.filesDiscovered).toBe(1);
-    expect(status.filesIndexed).toBe(1);
+    expect(status.filesDiscovered).toBe(2);
+    expect(status.filesIndexed).toBe(2);
     expect(pipeline.store.symbolsByNameLower("beta")).toEqual([]);
     expect(pipeline.store.refsByName("alpha", ["call"])).toEqual([]);
   });
@@ -107,8 +108,9 @@ describe("IndexPipeline", () => {
     await pipeline.ensureFresh();
     expect(await pipeline.waitUntilComplete(30_000)).toBe(true);
     expect(pipeline.store.getMeta("index_version")).not.toBe("outdated");
-    expect(pipeline.status().filesIndexed).toBe(1);
+    expect(pipeline.status().filesIndexed).toBe(2);
     expect(pipeline.status().symbols).toBeGreaterThan(0);
+    expect(pipeline.status().docSections).toBe(1);
   });
 
   it("merges type mentions that differ only in case instead of failing the file", async () => {
@@ -118,6 +120,31 @@ describe("IndexPipeline", () => {
     expect(pipeline.status().filesFailed).toBe(0);
     expect(pipeline.store.fileStamp("src/case.ts")?.status).toBe("indexed");
     expect(pipeline.store.typeUsesByName("foo").map((use) => [use.file, use.count])).toEqual([["src/case.ts", 2]]);
+  });
+
+  it("indexes documentation sections incrementally and cleans them up when deleted", async () => {
+    await write(root, "docs/guide.md", "# 指南\n\n## 动态\n\n动态页签说明。\n");
+    await pipeline.ensureFresh();
+    expect(await pipeline.waitUntilComplete(30_000)).toBe(true);
+    expect(pipeline.status().docSections).toBe(3);
+    expect(pipeline.store.searchDocSections(["动态"]).map((row) => `${row.file}:${row.title}:${row.line}-${row.endLine}`)).toEqual([
+      "docs/guide.md:动态:3-5",
+    ]);
+    expect(pipeline.store.searchDocSections(["说明"]).map((row) => `${row.file}:${row.title}`)).toEqual(["docs/guide.md:动态"]);
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await write(root, "docs/guide.md", "# 指南\n\n## 新章节\n\n更新后的内容。\n");
+    await pipeline.ensureFresh();
+    expect(await pipeline.waitUntilComplete(30_000)).toBe(true);
+    expect(pipeline.store.searchDocSections(["动态"])).toEqual([]);
+    expect(pipeline.store.searchDocSections(["更新后"]).map((row) => row.title)).toEqual(["新章节"]);
+
+    await rm(join(root, "docs", "guide.md"));
+    await pipeline.ensureFresh();
+    expect(await pipeline.waitUntilComplete(30_000)).toBe(true);
+    expect(pipeline.store.searchDocSections(["更新后"])).toEqual([]);
+    expect(pipeline.status().docSections).toBe(1);
+    expect(pipeline.store.fileStamp("docs/guide.md")).toBeUndefined();
   });
 
   it("does not retry a failed file on every scan, only once per process", async () => {

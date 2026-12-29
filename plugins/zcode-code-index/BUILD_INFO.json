@@ -1,6 +1,6 @@
 {
-  "version": "0.3.0",
-  "builtAt": "2026-12-29T09:41:54.767Z",
+  "version": "0.4.0",
+  "builtAt": "2026-12-29T10:22:18.773Z",
   "grammars": [
     "tree-sitter-typescript.wasm",
     "tree-sitter-tsx.wasm",

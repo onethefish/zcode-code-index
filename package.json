@@ -1,8 +1,8 @@
 {
   "name": "zcode-code-index",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "ZCode plugin: persistent per-project code index (symbols, references, call graph) covering every source folder of a ZCode project, built with tree-sitter, exposed as MCP tools and used proactively through a skill and hooks, with an Index Manager panel for per-project switches, updates and deletes.",
+  "description": "ZCode plugin: persistent per-project code and documentation index (symbols, references, call graph, doc sections and keyword search) covering every source folder of a ZCode project, built with tree-sitter plus a text doc extractor, exposed as MCP tools and used proactively through a skill and hooks, with an Index Manager panel for per-project switches, updates and deletes.",
   "license": "MIT",
   "type": "module",
   "engines": {

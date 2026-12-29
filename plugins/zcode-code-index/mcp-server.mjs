@@ -34039,8 +34039,9 @@ ${resolved.roots.join("\n")}`;
 }
 
 // src/mcp/hooks.ts
-var PROMPT_TRIGGERS = /(定义|在哪(声明|定义|实现|用到)|谁(调用|使用|引用|实现|继承)|调用(链|关系|者|树|图|栈)|被谁调用|引用|实现类|子类|父类|继承|符号|跳转|大纲|函数结构|类结构|依赖关系|\b(definition|defined|declare[ds]?|where is|who calls?|callers?|callee|call[- ]?(chain|graph|hierarch|tree|stack)|references?|usages?|us(es|ed by)|implements|extends|subclass|inherit|symbol|outline|go to)\b)/i;
-var TOOL_POINTER = "Use the code-index tools (search_symbol, get_file_structure, get_symbol_at, find_references, analyze_calls, search_file) before grep or broad Explore sweeps whenever the question is about where a symbol is declared, what a file declares, or who calls/uses/extends what. Verify with Read before citing.";
+var SYMBOL_PROMPT_TRIGGERS = /(定义|在哪(声明|定义|实现|用到)|谁(调用|使用|引用|实现|继承)|调用(链|关系|者|树|图|栈)|被谁调用|引用|实现类|子类|父类|继承|符号|跳转|大纲|函数结构|类结构|依赖关系|\b(definition|defined|declare[ds]?|where is|who calls?|callers?|callee|call[- ]?(chain|graph|hierarch|tree|stack)|references?|usages?|us(es|ed by)|implements|extends|subclass|inherit|symbol|outline|go to)\b)/i;
+var DOC_PROMPT_TRIGGERS = /(文档|需求|prd|readme|规范|设计稿|设计文档|说明文档|方案文档|需求文档|研发文档|接口文档|wiki|\b(docs?|documentation|requirements?|specs?|design[- ]docs?|readme)\b)/i;
+var TOOL_POINTER = "Use the code-index tools before grep or broad Explore sweeps: search_symbol, get_file_structure, get_symbol_at, find_references, analyze_calls and search_file for code symbols, outlines, calls and files, and search_docs for keyword search across indexed documentation (Markdown/plain text: PRDs, design docs, READMEs, specs). Verify with Read before citing.";
 async function runHook(kind, streams, env = process.env) {
   try {
     const payload = await readJson(streams.stdin);
@@ -34053,7 +34054,11 @@ async function runHook(kind, streams, env = process.env) {
       context = disabled ? disabledContext() : sessionContext(project, dataDir);
     } else if (!disabled) {
       const prompt = typeof payload?.prompt === "string" ? payload.prompt : "";
-      context = prompt && PROMPT_TRIGGERS.test(prompt) ? promptContext(project, dataDir) : void 0;
+      if (prompt) {
+        const symbols = SYMBOL_PROMPT_TRIGGERS.test(prompt);
+        const docs = DOC_PROMPT_TRIGGERS.test(prompt);
+        context = symbols || docs ? promptContext(project, dataDir, symbols, docs) : void 0;
+      }
     }
     if (!context) return;
     const hookEventName = kind === "session-start" ? "SessionStart" : "UserPromptSubmit";
@@ -34073,10 +34078,18 @@ function sessionContext(project, dataDir) {
   const state = ready ? "The workspace code index is available (refreshing incrementally in the background; call index_status if unsure)." : "The workspace is being indexed in the background right now (first run on this project); index tools answer with partial results until filesPending reaches 0.";
   return `[code-index] ${state} ${TOOL_POINTER}`;
 }
-function promptContext(project, dataDir) {
+function promptContext(project, dataDir, symbols, docs) {
   const ready = indexReady(project, dataDir);
-  const how = ready ? "Start with analyze_calls for call chains (incoming = who calls it, outgoing = what it calls), find_references for usages, search_symbol / get_symbol_at for definitions." : "The index for this workspace is still being built; query index_status first, then use analyze_calls / find_references / search_symbol once filesPending is low.";
-  return `[code-index] This question is about symbols or call relationships. ${how} Fall back to grep only when the index has no answer.`;
+  const parts2 = [];
+  if (symbols) {
+    const how = ready ? "Start with analyze_calls for call chains (incoming = who calls it, outgoing = what it calls), find_references for usages, search_symbol / get_symbol_at for definitions." : "The index for this workspace is still being built; query index_status first, then use analyze_calls / find_references / search_symbol once filesPending is low.";
+    parts2.push(`This question is about symbols or call relationships. ${how}`);
+  }
+  if (docs) {
+    const how = ready ? "Start with search_docs to find matching documentation sections (heading paths, line numbers, snippets); use get_file_structure for a document's heading outline." : "The index for this workspace is still being built; query index_status first, then use search_docs once filesPending is low (call it now if you cannot wait: results are marked partial).";
+    parts2.push(`This question is about documentation content (requirements, design docs, PRDs, READMEs). ${how}`);
+  }
+  return `[code-index] ${parts2.join(" ")} Fall back to grep only when the index has no answer.`;
 }
 async function readJson(stdin) {
   const chunks = [];
@@ -38098,6 +38111,111 @@ var Parser = class {
   }
 };
 
+// src/extract/documents.ts
+var DOC_LANGUAGES = [
+  { lang: "markdown", extensions: ["md", "markdown", "mdx"] },
+  { lang: "text", extensions: ["txt"] }
+];
+var DOC_LANG_SET = new Set(DOC_LANGUAGES.map((language) => language.lang));
+function docLangFor(filePath) {
+  const dot = filePath.lastIndexOf(".");
+  const slash = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  if (dot <= slash || dot === filePath.length - 1) return void 0;
+  const extension = filePath.slice(dot + 1).toLowerCase();
+  return DOC_LANGUAGES.find((language) => language.extensions.includes(extension))?.lang;
+}
+function isDocLang(lang) {
+  return DOC_LANG_SET.has(lang);
+}
+var HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/;
+var FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
+function extractDocument(lang, source) {
+  const lines = source.split(/\r?\n/);
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  const sections = lang === "markdown" ? markdownSections(lines) : textSections(lines);
+  return { lang, package: "", symbols: [], refs: [], imports: [], sections };
+}
+function markdownSections(lines) {
+  const headings = [];
+  let fence = null;
+  let inComment = false;
+  let frontMatterEnd = -1;
+  if (lines.length > 1 && lines[0].trim() === "---") {
+    for (let index = 1; index < lines.length; index++) {
+      const trimmed = lines[index].trim();
+      if (trimmed === "---" || trimmed === "...") {
+        frontMatterEnd = index;
+        break;
+      }
+    }
+  }
+  for (let index = 0; index < lines.length; index++) {
+    if (index <= frontMatterEnd) continue;
+    const line = lines[index];
+    if (fence) {
+      const closing = new RegExp(`^ {0,3}${escapeRegExp(fence.char)}{${fence.length},}[ \\t]*$`);
+      if (closing.test(line)) fence = null;
+      continue;
+    }
+    if (inComment) {
+      if (line.includes("-->")) inComment = false;
+      continue;
+    }
+    const commentStart = line.indexOf("<!--");
+    if (commentStart >= 0) {
+      if (line.indexOf("-->", commentStart + 4) < 0) inComment = true;
+      continue;
+    }
+    const opened = FENCE_OPEN.exec(line);
+    if (opened) {
+      const marker = opened[1];
+      fence = { char: marker[0], length: marker.length };
+      continue;
+    }
+    const match = HEADING.exec(line);
+    if (!match) continue;
+    const level = match[1].length;
+    let title = (match[2] ?? "").replace(/[ \t]+#+[ \t]*$/, "").trim();
+    if (/^#+$/.test(title)) title = "";
+    headings.push({ level, title, line: index + 1 });
+  }
+  const sections = [];
+  if (headings.length === 0) {
+    if (lines.some((line) => line.trim().length > 0)) addSection(sections, lines, 0, "", "", 1, 1, lines.length);
+    return sections;
+  }
+  const firstHeadingLine = headings[0].line;
+  const preambleStart = frontMatterEnd >= 0 ? frontMatterEnd + 1 : 0;
+  const firstHeadingIndex = firstHeadingLine - 1;
+  if (firstHeadingIndex > preambleStart && lines.slice(preambleStart, firstHeadingIndex).some((line) => line.trim().length > 0)) {
+    addSection(sections, lines, 0, "", "", preambleStart + 1, preambleStart + 1, firstHeadingIndex);
+  }
+  const stack = [];
+  for (let index = 0; index < headings.length; index++) {
+    const heading = headings[index];
+    while (stack.length > 0 && stack[stack.length - 1].level >= heading.level) stack.pop();
+    const path = [...stack.map((item) => item.title), heading.title].filter(Boolean).join(" > ");
+    stack.push(heading);
+    const endLine = index + 1 < headings.length ? headings[index + 1].line - 1 : lines.length;
+    addSection(sections, lines, heading.level, heading.title, path, heading.line, heading.line + 1, endLine);
+  }
+  return sections;
+}
+function textSections(lines) {
+  if (!lines.some((line) => line.trim().length > 0)) return [];
+  return [addSection([], lines, 0, "", "", 1, 1, lines.length)];
+}
+function addSection(sections, lines, level, title, path, line, contentStartLine, endLine) {
+  const startIndex = Math.max(0, contentStartLine - 1);
+  const content = lines.slice(startIndex, endLine).join("\n");
+  const section = { level, title, path, line, endLine, contentStartLine, content };
+  sections.push(section);
+  return section;
+}
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 // src/extract/util.ts
 var COMMENT_TYPES = /* @__PURE__ */ new Set([
   "comment",
@@ -41080,10 +41198,13 @@ function extractorFor(filePath) {
   const extension = filePath.slice(dot + 1).toLowerCase();
   return EXTRACTORS.find((extractor) => extractor.extensions.includes(extension));
 }
+function indexableLangFor(filePath) {
+  return extractorFor(filePath)?.lang ?? docLangFor(filePath);
+}
 
 // src/index/store.ts
 import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
-var INDEX_VERSION = "1";
+var INDEX_VERSION = "2";
 var SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
@@ -41149,6 +41270,22 @@ CREATE TABLE IF NOT EXISTS imports (
   items TEXT NOT NULL,
   PRIMARY KEY (file_id, module)
 );
+CREATE TABLE IF NOT EXISTS doc_sections (
+  id INTEGER PRIMARY KEY,
+  file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  ordinal INTEGER NOT NULL,
+  level INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  title_lower TEXT NOT NULL,
+  path TEXT NOT NULL,
+  path_lower TEXT NOT NULL,
+  line INTEGER NOT NULL,
+  end_line INTEGER NOT NULL,
+  content_start_line INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  content_lower TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS doc_sections_file ON doc_sections(file_id, line);
 `;
 var IndexStore = class {
   db;
@@ -41195,7 +41332,7 @@ var IndexStore = class {
   /** Drops every row while keeping the database file (used on version mismatch). */
   clear() {
     this.transaction(() => {
-      for (const table of ["symbols", "refs", "type_uses", "imports", "files"]) this.db.exec(`DELETE FROM ${table}`);
+      for (const table of ["symbols", "refs", "type_uses", "imports", "doc_sections", "files"]) this.db.exec(`DELETE FROM ${table}`);
     });
   }
   upsertFile(file2) {
@@ -41239,15 +41376,16 @@ var IndexStore = class {
   fileByPath(path) {
     return this.db.prepare("SELECT id, package, lang, status FROM files WHERE path = ?").get(path);
   }
-  /** Deletes files and their data; returns how many symbols/refs went with them. */
+  /** Deletes files and their data; returns how many symbols/refs/sections went with them. */
   removeFiles(ids) {
-    if (ids.length === 0) return { symbols: 0, refs: 0 };
+    if (ids.length === 0) return { symbols: 0, refs: 0, sections: 0 };
     const placeholders = ids.map(() => "?").join(", ");
     const symbols = this.db.prepare(`SELECT COUNT(*) AS n FROM symbols WHERE file_id IN (${placeholders})`).get(...ids).n;
     const refs = this.db.prepare(`SELECT COUNT(*) AS n FROM refs WHERE file_id IN (${placeholders})`).get(...ids).n;
+    const sections = this.db.prepare(`SELECT COUNT(*) AS n FROM doc_sections WHERE file_id IN (${placeholders})`).get(...ids).n;
     const stmt = this.db.prepare("DELETE FROM files WHERE id = ?");
     for (const id of ids) stmt.run(id);
-    return { symbols: Number(symbols), refs: Number(refs) };
+    return { symbols: Number(symbols), refs: Number(refs), sections: Number(sections) };
   }
   pendingCount() {
     return this.db.prepare("SELECT COUNT(*) AS n FROM files WHERE status = 'pending'").get().n;
@@ -41289,14 +41427,17 @@ var IndexStore = class {
   replaceFileData(fileId, data, contentHash) {
     const symbolsBefore = this.db.prepare("SELECT COUNT(*) AS n FROM symbols WHERE file_id = ?").get(fileId).n;
     const refsBefore = this.db.prepare("SELECT COUNT(*) AS n FROM refs WHERE file_id = ?").get(fileId).n;
+    const sectionsBefore = this.db.prepare("SELECT COUNT(*) AS n FROM doc_sections WHERE file_id = ?").get(fileId).n;
     const deleteSymbols = this.db.prepare("DELETE FROM symbols WHERE file_id = ?");
     const deleteRefs = this.db.prepare("DELETE FROM refs WHERE file_id = ?");
     const deleteTypeUses = this.db.prepare("DELETE FROM type_uses WHERE file_id = ?");
     const deleteImports = this.db.prepare("DELETE FROM imports WHERE file_id = ?");
+    const deleteSections = this.db.prepare("DELETE FROM doc_sections WHERE file_id = ?");
     deleteSymbols.run(fileId);
     deleteRefs.run(fileId);
     deleteTypeUses.run(fileId);
     deleteImports.run(fileId);
+    deleteSections.run(fileId);
     const insertSymbol = this.db.prepare(
       `INSERT INTO symbols(file_id, name, name_lower, kind, container, qualified_name, line, col, end_line, end_col, signature, doc, modifiers)
        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -41350,6 +41491,28 @@ var IndexStore = class {
     for (const [nameLower, { name: name2, count }] of typeUses) insertTypeUse.run(fileId, name2, nameLower, count);
     const insertImport = this.db.prepare("INSERT OR REPLACE INTO imports(file_id, module, items) VALUES(?, ?, ?)");
     for (const imp of data.imports) insertImport.run(fileId, imp.module, JSON.stringify(imp.items));
+    const insertSection = this.db.prepare(
+      `INSERT INTO doc_sections(file_id, ordinal, level, title, title_lower, path, path_lower, line, end_line, content_start_line, content, content_lower)
+       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const sections = data.sections ?? [];
+    for (let index = 0; index < sections.length; index++) {
+      const section = sections[index];
+      insertSection.run(
+        fileId,
+        index,
+        section.level,
+        section.title,
+        section.title.toLowerCase(),
+        section.path,
+        section.path.toLowerCase(),
+        section.line,
+        section.endLine,
+        section.contentStartLine,
+        section.content,
+        section.content.toLowerCase()
+      );
+    }
     this.db.prepare("UPDATE files SET package = ?, content_hash = ?, status = 'indexed', error = NULL, indexed_at = ? WHERE id = ?").run(
       data.package ?? "",
       contentHash,
@@ -41358,7 +41521,8 @@ var IndexStore = class {
     );
     return {
       symbols: data.symbols.length - Number(symbolsBefore),
-      refs: insertedRefs - Number(refsBefore)
+      refs: insertedRefs - Number(refsBefore),
+      sections: sections.length - Number(sectionsBefore)
     };
   }
   counts() {
@@ -41371,14 +41535,39 @@ var IndexStore = class {
     ).get();
     const symbols = this.db.prepare("SELECT COUNT(*) AS n FROM symbols").get().n;
     const refs = this.db.prepare("SELECT COUNT(*) AS n FROM refs").get().n;
+    const sections = this.db.prepare("SELECT COUNT(*) AS n FROM doc_sections").get().n;
     return {
       files: Number(files.total),
       indexed: Number(files.indexed ?? 0),
       pending: Number(files.pending ?? 0),
       failed: Number(files.failed ?? 0),
       symbols,
-      refs
+      refs,
+      sections
     };
+  }
+  /** Every section of one documentation file, in document order. */
+  docSectionsInFile(fileId) {
+    return this.mapDocSections(
+      this.db.prepare(`${DOC_SECTION_SELECT} WHERE s.file_id = ? ORDER BY s.line, s.ordinal`).all(fileId)
+    );
+  }
+  /**
+   * Sections whose title, heading breadcrumb or body contains every given term
+   * (terms must already be lower-cased). Optional path prefixes narrow in SQL.
+   */
+  searchDocSections(termsLower, prefixes = []) {
+    if (termsLower.length === 0) return [];
+    const conditions = termsLower.map(() => "(instr(s.title_lower, ?) > 0 OR instr(s.path_lower, ?) > 0 OR instr(s.content_lower, ?) > 0)").join(" AND ");
+    const parameters = termsLower.flatMap((term) => [term, term, term]);
+    let filter = "";
+    if (prefixes.length > 0) {
+      filter = ` AND (${prefixes.map(() => "(f.path = ? OR f.path LIKE ? ESCAPE '\\')").join(" OR ")})`;
+      for (const prefix of prefixes) parameters.push(prefix, `${escapeLike(prefix)}/%`);
+    }
+    return this.mapDocSections(
+      this.db.prepare(`${DOC_SECTION_SELECT} WHERE ${conditions}${filter} ORDER BY f.path, s.line, s.ordinal`).all(...parameters)
+    );
   }
   symbolsByNameLower(nameLower) {
     return this.mapSymbols(this.db.prepare(`${SYMBOL_SELECT} WHERE s.name_lower = ? ORDER BY length(s.name), s.qualified_name`).all(nameLower));
@@ -41471,11 +41660,28 @@ var IndexStore = class {
       container: String(row.container)
     }));
   }
+  mapDocSections(statements) {
+    return statements.map((row) => ({
+      id: Number(row.id),
+      fileId: Number(row.file_id),
+      file: String(row.file),
+      ordinal: Number(row.ordinal),
+      level: Number(row.level),
+      title: String(row.title),
+      path: String(row.path),
+      line: Number(row.line),
+      endLine: Number(row.end_line),
+      contentStartLine: Number(row.content_start_line),
+      content: String(row.content)
+    }));
+  }
 };
 var SYMBOL_SELECT = `SELECT s.id, s.file_id, f.path AS file, s.name, s.kind, s.container, s.qualified_name, s.line, s.col, s.end_line, s.end_col, s.signature, s.doc, s.modifiers
                        FROM symbols s JOIN files f ON f.id = s.file_id`;
 var REF_SELECT = `SELECT r.file_id, f.path AS file, r.name, r.kind, r.line, r.col, r.end_line, r.end_col, r.receiver, r.container
                     FROM refs r JOIN files f ON f.id = r.file_id`;
+var DOC_SECTION_SELECT = `SELECT s.id, s.file_id, f.path AS file, s.ordinal, s.level, s.title, s.path, s.line, s.end_line, s.content_start_line, s.content
+                            FROM doc_sections s JOIN files f ON f.id = s.file_id`;
 function escapeLike(text) {
   return text.replace(/[\\%_]/g, (character) => `\\${character}`);
 }
@@ -41531,7 +41737,7 @@ async function scanFileSet(options) {
   const candidates = [];
   const others = [];
   for (const path of paths) {
-    if (extractorFor(path)) candidates.push(path);
+    if (indexableLangFor(path)) candidates.push(path);
     else others.push(path);
   }
   const files = [];
@@ -41548,7 +41754,7 @@ async function scanFileSet(options) {
           tooLarge++;
           continue;
         }
-        files.push({ path, absPath, lang: extractorFor(path).lang, size: info2.size, mtimeMs: Math.trunc(info2.mtimeMs) });
+        files.push({ path, absPath, lang: indexableLangFor(path), size: info2.size, mtimeMs: Math.trunc(info2.mtimeMs) });
       } catch {
       }
     }
@@ -41614,11 +41820,7 @@ async function engine() {
 async function indexFiles(files, engineFactory = engine) {
   const results = [];
   let treeSitter;
-  try {
-    treeSitter = await engineFactory();
-  } catch (error62) {
-    return files.map((file2) => ({ fileId: file2.fileId, path: file2.absPath, outcome: "error", error: describe3(error62), bytes: 0, elapsedMs: 0 }));
-  }
+  let engineError;
   for (const file2 of files) {
     const started = performance.now();
     try {
@@ -41628,10 +41830,25 @@ async function indexFiles(files, engineFactory = engine) {
         results.push({ fileId: file2.fileId, path: file2.absPath, outcome: "skipped", bytes, elapsedMs: 0 });
         continue;
       }
-      const extractor = extractors.get(file2.lang);
-      if (!extractor) throw new Error(`no extractor for language ${file2.lang}`);
       const source = raw.toString("utf8");
-      const data = await treeSitter.indexSource(extractor, source.charCodeAt(0) === 65279 ? source.slice(1) : source);
+      const text = source.charCodeAt(0) === 65279 ? source.slice(1) : source;
+      let data;
+      if (isDocLang(file2.lang)) {
+        data = extractDocument(file2.lang, text);
+      } else {
+        const extractor = extractors.get(file2.lang);
+        if (!extractor) throw new Error(`no extractor for language ${file2.lang}`);
+        if (!treeSitter) {
+          if (engineError) throw new Error(engineError);
+          try {
+            treeSitter = await engineFactory();
+          } catch (error62) {
+            engineError = describe3(error62);
+            throw error62;
+          }
+        }
+        data = await treeSitter.indexSource(extractor, text);
+      }
       results.push({
         fileId: file2.fileId,
         path: file2.absPath,
@@ -41849,7 +42066,7 @@ var IndexPipeline = class _IndexPipeline {
   running = null;
   indexing = null;
   lockHeld = false;
-  counters = { files: 0, indexed: 0, pending: 0, failed: 0, symbols: 0, refs: 0 };
+  counters = { files: 0, indexed: 0, pending: 0, failed: 0, symbols: 0, refs: 0, sections: 0 };
   scannedAt = null;
   indexedAt = null;
   closed = false;
@@ -41901,6 +42118,7 @@ var IndexPipeline = class _IndexPipeline {
       filesTooLarge: this.scan?.tooLarge ?? 0,
       symbols: this.counters.symbols,
       refs: this.counters.refs,
+      docSections: this.counters.sections,
       scannedAt: this.scannedAt,
       scanAgeMs: this.scannedAt ? Date.now() - this.scannedAt : null,
       indexedAt: this.indexedAt,
@@ -42000,8 +42218,8 @@ var IndexPipeline = class _IndexPipeline {
   }
   /** The file's scan data and stored stamp when it is new or its size/mtime differ from the stamp. */
   changedOnDisk(relative2) {
-    const extractor = extractorFor(relative2);
-    if (!extractor) return void 0;
+    const lang = indexableLangFor(relative2);
+    if (!lang) return void 0;
     const absPath = this.absolutePathOf(relative2);
     let info2;
     try {
@@ -42012,8 +42230,8 @@ var IndexPipeline = class _IndexPipeline {
     if (!info2.isFile() || info2.size > this.maxFileSizeBytes) return void 0;
     const stamp = this.store.fileStamp(relative2);
     const mtimeMs = Math.trunc(info2.mtimeMs);
-    if (stamp && stamp.lang === extractor.lang && stamp.size === info2.size && stamp.mtimeMs === mtimeMs) return void 0;
-    return { file: { path: relative2, absPath, lang: extractor.lang, size: info2.size, mtimeMs }, stamp };
+    if (stamp && stamp.lang === lang && stamp.size === info2.size && stamp.mtimeMs === mtimeMs) return void 0;
+    return { file: { path: relative2, absPath, lang, size: info2.size, mtimeMs }, stamp };
   }
   /**
    * Brings the index up to date the way IDEs do before answering a query: a scan
@@ -42090,7 +42308,15 @@ var IndexPipeline = class _IndexPipeline {
   }
   loadCounters() {
     const counts = this.store.counts();
-    this.counters = { files: counts.files, indexed: counts.indexed, pending: counts.pending, failed: counts.failed, symbols: counts.symbols, refs: counts.refs };
+    this.counters = {
+      files: counts.files,
+      indexed: counts.indexed,
+      pending: counts.pending,
+      failed: counts.failed,
+      symbols: counts.symbols,
+      refs: counts.refs,
+      sections: counts.sections
+    };
   }
   fail(error62, stage) {
     this.fatalError = describe5(error62);
@@ -42136,7 +42362,7 @@ var IndexPipeline = class _IndexPipeline {
       if (stamp.status === "indexed") removedIndexed++;
       else if (stamp.status === "error") removedFailed++;
     }
-    let removedCounts = { symbols: 0, refs: 0 };
+    let removedCounts = { symbols: 0, refs: 0, sections: 0 };
     if (removed.length > 0 || dirty.length > 0) {
       this.store.transaction(() => {
         removedCounts = this.store.removeFiles(removed);
@@ -42148,6 +42374,7 @@ var IndexPipeline = class _IndexPipeline {
     this.counters.failed -= previouslyFailed + removedFailed;
     this.counters.symbols -= removedCounts.symbols;
     this.counters.refs -= removedCounts.refs;
+    this.counters.sections -= removedCounts.sections;
     this.counters.pending = this.store.pendingCount();
     this.log.info("scan complete", {
       via: scan.via,
@@ -42257,6 +42484,7 @@ var IndexPipeline = class _IndexPipeline {
           const delta = this.store.replaceFileData(result.fileId, result.data, result.contentHash ?? null);
           this.counters.symbols += delta.symbols;
           this.counters.refs += delta.refs;
+          this.counters.sections += delta.sections;
           this.counters.indexed++;
           this.counters.pending--;
         } else if (result.outcome === "skipped") {
@@ -42554,6 +42782,152 @@ var ProjectRuntime = class {
 };
 function describe6(error62) {
   return error62 instanceof Error ? error62.message : String(error62);
+}
+
+// src/query/docs.ts
+var MAX_LINES_PER_SECTION = 5;
+var SNIPPET_LENGTH = 200;
+function splitDocTerms(query) {
+  const normalized = query.replace(/[\u201c\u201d\u201e\u201f\u300c\u300d\u300e\u300f]/g, '"');
+  const raw = [];
+  let index = 0;
+  while (index < normalized.length) {
+    while (index < normalized.length && /\s/.test(normalized[index])) index++;
+    if (index >= normalized.length) break;
+    if (normalized[index] === '"') {
+      const close = normalized.indexOf('"', index + 1);
+      const end = close < 0 ? normalized.length : close;
+      const phrase = normalized.slice(index + 1, end).trim();
+      if (phrase) raw.push(phrase);
+      index = close < 0 ? normalized.length : close + 1;
+    } else {
+      let end = index;
+      while (end < normalized.length && !/\s/.test(normalized[end]) && normalized[end] !== '"') end++;
+      const word = normalized.slice(index, end).trim();
+      if (word) raw.push(word);
+      index = end;
+    }
+  }
+  const terms = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const term of raw) {
+    const key = term.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    terms.push(term);
+  }
+  return terms;
+}
+function findDocMatches(rows, terms, limit) {
+  const termsLower = terms.map((term) => term.toLowerCase());
+  const scored = [];
+  for (const row of rows) {
+    const titleLower = row.title.toLowerCase();
+    const pathLower = row.path.toLowerCase();
+    const contentLowerAll = row.content.toLowerCase();
+    if (!termsLower.every((term) => titleLower.includes(term) || pathLower.includes(term) || contentLowerAll.includes(term))) continue;
+    let titleOccurrences = 0;
+    let pathOccurrences = 0;
+    let titleTerms = 0;
+    let pathTerms = 0;
+    for (const term of termsLower) {
+      const inTitle = countOccurrences(titleLower, term);
+      if (inTitle > 0) {
+        titleOccurrences += inTitle;
+        titleTerms++;
+        continue;
+      }
+      const inPath = countOccurrences(pathLower, term);
+      if (inPath > 0) {
+        pathOccurrences += inPath;
+        pathTerms++;
+      }
+    }
+    let occurrences = titleOccurrences + pathOccurrences;
+    const lines = [];
+    if (titleOccurrences > 0 || pathOccurrences > 0) {
+      const header = pathOccurrences > 0 && row.path ? row.path : row.title;
+      lines.push({ line: row.line, text: clipSnippet(header, termsLower) });
+    }
+    const bodyLines = row.content.split("\n");
+    for (let index = 0; index < bodyLines.length; index++) {
+      const text = bodyLines[index];
+      if (!text) continue;
+      const lower = text.toLowerCase();
+      let lineOccurrences = 0;
+      for (const term of termsLower) lineOccurrences += countOccurrences(lower, term);
+      if (lineOccurrences === 0) continue;
+      occurrences += lineOccurrences;
+      if (lines.length < MAX_LINES_PER_SECTION) {
+        lines.push({ line: row.contentStartLine + index, text: clipSnippet(text, termsLower) });
+      }
+    }
+    if (lines.length === 0) continue;
+    const match = {
+      file: row.file,
+      heading: row.title,
+      headingPath: row.path,
+      level: row.level,
+      line: row.line,
+      endLine: row.endLine,
+      occurrences,
+      lines
+    };
+    const headerTerms = titleTerms + pathTerms;
+    const score = occurrences + titleTerms * 10 + pathTerms * 4 + (headerTerms === termsLower.length && termsLower.length > 1 ? 5 : 0);
+    scored.push({ match, score });
+  }
+  scored.sort(
+    (a, b) => b.score - a.score || a.match.file.localeCompare(b.match.file) || a.match.line - b.match.line
+  );
+  return { total: scored.length, matches: scored.slice(0, limit).map((entry) => entry.match) };
+}
+function buildDocOutline(rows) {
+  const headings = rows.filter((row) => row.level >= 1).sort((a, b) => a.line - b.line || a.ordinal - b.ordinal);
+  const lastLine = rows.reduce((max, row) => Math.max(max, row.endLine), 0);
+  const roots = [];
+  const stack = [];
+  for (let index = 0; index < headings.length; index++) {
+    const heading = headings[index];
+    let endLine = lastLine;
+    for (let next = index + 1; next < headings.length; next++) {
+      if (headings[next].level <= heading.level) {
+        endLine = headings[next].line - 1;
+        break;
+      }
+    }
+    const node2 = { name: heading.title, kind: "heading", level: heading.level, line: heading.line, endLine, children: [] };
+    while (stack.length > 0 && stack[stack.length - 1].level >= heading.level) stack.pop();
+    if (stack.length > 0) stack[stack.length - 1].children.push(node2);
+    else roots.push(node2);
+    stack.push(node2);
+  }
+  return roots;
+}
+function countOccurrences(haystackLower, needleLower) {
+  if (!needleLower) return 0;
+  let count = 0;
+  let from = 0;
+  for (; ; ) {
+    const index = haystackLower.indexOf(needleLower, from);
+    if (index < 0) return count;
+    count++;
+    from = index + needleLower.length;
+  }
+}
+function clipSnippet(line, termsLower) {
+  const trimmed = line.trim();
+  if (trimmed.length <= SNIPPET_LENGTH) return trimmed;
+  const lower = trimmed.toLowerCase();
+  let first = -1;
+  for (const term of termsLower) {
+    const index = lower.indexOf(term);
+    if (index >= 0 && (first < 0 || index < first)) first = index;
+  }
+  let start2 = first < 0 ? 0 : Math.max(0, first - Math.floor(SNIPPET_LENGTH / 3));
+  const end = Math.min(trimmed.length, start2 + SNIPPET_LENGTH);
+  if (end - start2 < SNIPPET_LENGTH) start2 = Math.max(0, end - SNIPPET_LENGTH);
+  return `${start2 > 0 ? "…" : ""}${trimmed.slice(start2, end)}${end < trimmed.length ? "…" : ""}`;
 }
 
 // src/query/resolve.ts
@@ -42910,6 +43284,7 @@ async function indexStatus(ctx) {
     filesTooLarge: status.filesTooLarge,
     symbols: status.symbols,
     references: status.refs,
+    docSections: status.docSections,
     scannedAgoSeconds: status.scanAgeMs === null ? null : Math.round(status.scanAgeMs / 1e3),
     indexedAt: status.indexedAt ? new Date(status.indexedAt).toISOString() : null,
     progress: status.indexing,
@@ -42962,6 +43337,29 @@ function relevance(symbol2, lower) {
   if (symbol2.kind === "class" || symbol2.kind === "interface" || symbol2.kind === "struct") score -= 0.5;
   return score + symbol2.name.length / 1e3;
 }
+async function searchDocs(ctx, input2) {
+  const status = await ctx.pipeline.ensureFresh();
+  const query = input2.query.trim();
+  const terms = splitDocTerms(query);
+  if (terms.length === 0) return { index: indexSummary(status), error: "Provide one or more keywords to search in documentation." };
+  const limit = clamp(input2.limit ?? 20, 1, 200);
+  const prefixes = normalizePrefixes(ctx, input2.paths);
+  const rows = ctx.pipeline.store.searchDocSections(
+    terms.map((term) => term.toLowerCase()),
+    prefixes
+  ).filter((row) => withinPrefixes(row.file, prefixes));
+  const found = findDocMatches(rows, terms, limit);
+  const emptyHint = terms.length > 1 ? "No section contains all terms (terms are AND-ed; quote a phrase for exact wording). Try fewer or broader terms." : "No matching documentation section. Indexed docs are Markdown (.md/.markdown/.mdx) and plain text (.txt); use paths to narrow or check index.partial/filesPending.";
+  return {
+    index: indexSummary(status),
+    query,
+    terms,
+    total: found.total,
+    truncated: found.total > found.matches.length,
+    matches: found.matches,
+    ...found.matches.length === 0 ? { hint: emptyHint } : {}
+  };
+}
 async function getFileStructure(ctx, input2) {
   const file2 = normalizeRelative(ctx, input2.file);
   ctx.pipeline.prioritize([file2]);
@@ -42970,7 +43368,21 @@ async function getFileStructure(ctx, input2) {
   if (!row) {
     const listed = ctx.pipeline.listFiles();
     const near = listed.filter((path) => path.toLowerCase().endsWith(file2.toLowerCase())).slice(0, 5);
-    return { index: indexSummary(status), file: file2, error: "File is not in the index (unknown language, ignored by git, missing, or not indexed yet).", suggestions: near };
+    return { index: indexSummary(status), file: file2, error: "File is not in the index (unsupported language, ignored by git, missing, or not indexed yet).", suggestions: near };
+  }
+  if (isDocLang(row.lang)) {
+    const sections = ctx.pipeline.store.docSectionsInFile(row.id);
+    const result = {
+      index: indexSummary(status),
+      file: file2,
+      language: row.lang,
+      kind: "document",
+      status: row.status,
+      sections: sections.length,
+      outline: buildDocOutline(sections)
+    };
+    if (row.status !== "indexed") result.hint = `This file is ${row.status}, so its sections may be missing or stale. Retry after indexing completes or check index_status.`;
+    return result;
   }
   const symbols = ctx.pipeline.store.symbolsInFile(row.id);
   const roots = [];
@@ -43002,6 +43414,14 @@ async function getSymbolAt(ctx, input2) {
   const row = store.fileByPath(file2);
   if (!row) return { index: indexSummary(status), file: file2, error: "File is not in the index." };
   const column = input2.column ?? 1;
+  if (isDocLang(row.lang)) {
+    return {
+      index: indexSummary(status),
+      file: file2,
+      position: { line: input2.line, column },
+      hint: "This is a documentation file; it has no symbol declarations. Use get_file_structure for its heading outline or search_docs for its text."
+    };
+  }
   const covering = store.symbolsInFile(row.id).filter((symbol2) => rangeCovers(symbol2, input2.line)).sort((a, b) => span(a) - span(b));
   const innermost = covering[0];
   const enclosingChain = covering.map((symbol2) => symbolHit(symbol2));
@@ -43167,7 +43587,7 @@ function clamp(value, min, max) {
 }
 
 // src/mcp/main.ts
-var VERSION = true ? "0.3.0" : "0.1.0-dev";
+var VERSION = true ? "0.4.0" : "0.1.0-dev";
 async function main() {
   const args2 = process.argv.slice(2);
   if (args2[0] === "hook") {
@@ -43239,10 +43659,23 @@ async function serve() {
     (input2) => guard((pipeline) => searchSymbol({ pipeline, projectRoot: root }, input2))
   );
   server.registerTool(
+    "search_docs",
+    {
+      title: "Search Documentation",
+      description: "Keyword search across indexed documentation files (Markdown .md/.markdown/.mdx and plain text .txt) in the workspace, returning matching sections with heading breadcrumbs, line numbers and snippets. Prefer this over grep whenever the question is about requirements, design docs, PRDs, READMEs or other documentation. Whitespace-separated terms must all appear in the same section; quote a phrase to match it verbatim." + indexNote,
+      inputSchema: {
+        query: external_exports.string().min(1).describe("Keywords to search; multiple terms are AND-ed within a section."),
+        paths: external_exports.array(external_exports.string()).optional().describe("Only these project-relative directories/files."),
+        limit: external_exports.number().int().positive().optional().describe("Max matching sections, default 20.")
+      }
+    },
+    (input2) => guard((pipeline) => searchDocs({ pipeline, projectRoot: root }, input2))
+  );
+  server.registerTool(
     "get_file_structure",
     {
       title: "File Outline",
-      description: "Outline of one source file: every declaration with line ranges, nested by its container, plus signatures and doc lines. Use it instead of reading a long file just to learn what it declares." + indexNote,
+      description: "Outline of one source file: every declaration with line ranges, nested by its container, plus signatures and doc lines. For documentation files (.md/.markdown/.mdx/.txt) returns the nested heading outline instead (plain text has no headings). Use it instead of reading a long file just to learn what it declares." + indexNote,
       inputSchema: { file: external_exports.string().min(1).describe("Project-relative file path.") }
     },
     (input2) => guard((pipeline) => getFileStructure({ pipeline, projectRoot: root }, input2))
@@ -43303,7 +43736,7 @@ async function serve() {
     "index_status",
     {
       title: "Index Status",
-      description: 'State of the workspace code index: files discovered/indexed/pending, symbol counts and background progress. Indexing starts automatically with the session when enabled; other code-index tools answer with partial results until filesPending is 0. Returns state "disabled" when the user turned the index off for this workspace.',
+      description: 'State of the workspace code and documentation index: files discovered/indexed/pending, symbol/reference/document-section counts and background progress. Indexing starts automatically with the session when enabled; other code-index tools answer with partial results until filesPending is 0. Returns state "disabled" when the user turned the index off for this workspace.',
       inputSchema: {}
     },
     () => guard((pipeline) => indexStatus({ pipeline, projectRoot: root }))

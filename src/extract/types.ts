@@ -79,15 +79,35 @@ export interface ImportDecl {
   range: Range;
 }
 
+/** One heading-delimited section of a documentation file (or the preamble before the first heading). */
+export interface DocSectionDef {
+  /** Heading level 1-6; 0 for the preamble before the first heading (also plain-text files). */
+  level: number;
+  /** Heading text without `#` marks; '' for preamble. */
+  title: string;
+  /** Breadcrumb of enclosing headings including this one (`A > B`); '' for preamble. */
+  path: string;
+  /** 1-based line of the heading (preamble: 1). */
+  line: number;
+  /** Last line of this section's own body (inclusive, before the next heading). */
+  endLine: number;
+  /** 1-based line where `content` starts. */
+  contentStartLine: number;
+  /** Raw body text between this heading and the next heading. */
+  content: string;
+}
+
 /** Everything one indexed file contributes. */
 export interface FileIndexData {
-  /** Grammar name, see LanguageExtractor.lang. */
+  /** Grammar name, see LanguageExtractor.lang, or a document language (`markdown`, `text`). */
   lang: string;
   /** package / namespace / module declared by the file, '' if none. */
   package: string;
   symbols: SymbolDef[];
   refs: Ref[];
   imports: ImportDecl[];
+  /** Document sections for indexed documentation files; absent for source files. */
+  sections?: DocSectionDef[];
 }
 
 export interface LanguageExtractor {

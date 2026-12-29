@@ -231,6 +231,7 @@
           failed: "失败",
           symbols: "符号",
           refs: "引用",
+          docSections: "文档章节",
           size: "占用空间",
           updated: "最近更新",
           never: "—",
@@ -285,6 +286,7 @@
           failed: "Failed",
           symbols: "Symbols",
           refs: "References",
+          docSections: "Doc sections",
           size: "Storage",
           updated: "Last update",
           never: "—",
@@ -606,6 +608,7 @@
             statCell(t("failed"), fmtNumber(stats.filesFailed), stats.filesFailed > 0 ? "danger" : "") +
             statCell(t("symbols"), fmtNumber(stats.symbols)) +
             statCell(t("refs"), fmtNumber(stats.refs)) +
+            statCell(t("docSections"), fmtNumber(stats.docSections)) +
             statCell(t("size"), fmtBytes(stats.bytes)) +
             statCell(t("updated"), fmtTime(stats.indexedAt)) +
           '</div>' +
