@@ -43,7 +43,7 @@ license: MIT
 
 ## 子智能体派发指引
 
-- **Explore**：Explore 子会话没有 code-index MCP 工具（`ToolSearch` 也找不到），不要在其提示里附索引工具用法。先用索引定位，把具体文件路径、行号和需要核对的问题写进任务提示。`PreToolUse` hook 会自动追加一段 `[code-index subagent guidance: Explore]` 说明（若提示里已有通用指引会被替换）。
+- **Explore**：Explore 子会话没有 code-index MCP 工具（`ToolSearch` 也找不到），不要在其提示里附索引工具用法（`PreToolUse` hook 也不会向 Explore 的提示注入任何 code-index 指引）。先用索引定位，把具体文件路径、行号和需要核对的问题写进任务提示。
 - **general-purpose 等可继承父会话 MCP 工具的智能体**：可在任务提示末尾附上下方固定指引（`PreToolUse` hook 也会自动追加，已有 `[code-index subagent guidance]` 标记时不会重复）：
 
 ```text

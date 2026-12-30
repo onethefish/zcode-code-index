@@ -4,12 +4,7 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setProjectEnabledByKey } from "../../src/config/project-settings.js";
-import {
-  EXPLORE_SUBAGENT_GUIDANCE_MARKER,
-  runHook,
-  SUBAGENT_GUIDANCE_MARKER,
-  SUBAGENT_INDEX_GUIDANCE,
-} from "../../src/mcp/hooks.js";
+import { runHook, SUBAGENT_GUIDANCE_MARKER } from "../../src/mcp/hooks.js";
 import { clearZcodeProjectsCache } from "../../src/projects/zcode-projects.js";
 import { normalizeRoot, projectKey } from "../../src/util/paths.js";
 
@@ -152,7 +147,7 @@ describe("PreToolUse / PostToolUse hooks", () => {
     expect(hookSpecific(post)).toBeUndefined();
   });
 
-  it("gives Explore dispatches a dedicated note instead of the index-tool guidance", async () => {
+  it("leaves Explore dispatch prompts untouched", async () => {
     const session = "sess-explore-guidance";
     const first = await hook("pre-tool", {
       session_id: session,
@@ -160,40 +155,19 @@ describe("PreToolUse / PostToolUse hooks", () => {
       tool_use_id: "e1",
       tool_input: { description: "explore", prompt: "Find alpha.", subagent_type: "Explore" },
     });
-    const firstSpecific = hookSpecific(first);
-    const updated = firstSpecific?.updatedInput as Record<string, unknown>;
-    expect(updated.prompt).toMatch(/^Find alpha\./);
-    expect(updated.prompt).toContain(EXPLORE_SUBAGENT_GUIDANCE_MARKER);
-    expect(updated.prompt).toContain("no code-index MCP tools");
-    expect(updated.prompt).not.toContain(SUBAGENT_GUIDANCE_MARKER);
-    expect(updated.prompt).not.toContain("search_symbol");
-    expect(firstSpecific?.additionalContext).toBeUndefined();
+    // First Explore dispatch: neither guidance injection nor a broad-search reminder.
+    expect(hookSpecific(first)).toBeUndefined();
 
-    // Already-noted Explore prompts are left alone (case-insensitive subtype).
-    const again = await hook("pre-tool", {
+    // Lowercase subtype is treated the same; the second dispatch still gets the broad reminder.
+    const second = await hook("pre-tool", {
       session_id: session,
       tool_name: "Agent",
       tool_use_id: "e1b",
-      tool_input: { description: "explore", prompt: updated.prompt, subagent_type: "explore" },
+      tool_input: { description: "explore again", prompt: "Find beta.", subagent_type: "explore" },
     });
-    expect(hookSpecific(again)?.updatedInput).toBeUndefined();
-
-    // A generic guidance block appended by the caller is replaced for Explore.
-    const withGeneric = await hook("pre-tool", {
-      session_id: session,
-      tool_name: "Agent",
-      tool_use_id: "e1c",
-      tool_input: {
-        description: "explore prefixed",
-        prompt: `Find beta.\n\n${SUBAGENT_INDEX_GUIDANCE}`,
-        subagent_type: "Explore",
-      },
-    });
-    const replaced = (hookSpecific(withGeneric)?.updatedInput as Record<string, unknown>).prompt as string;
-    expect(replaced).toMatch(/^Find beta\./);
-    expect(replaced).toContain(EXPLORE_SUBAGENT_GUIDANCE_MARKER);
-    expect(replaced).not.toContain(SUBAGENT_GUIDANCE_MARKER);
-    expect(replaced).not.toContain("search_symbol");
+    const secondSpecific = hookSpecific(second);
+    expect(secondSpecific?.updatedInput).toBeUndefined();
+    expect(secondSpecific?.additionalContext).toMatch(/broad Explore dispatch/);
   });
 
   it("covers Explore subagent dispatches and stays silent while the project is disabled", async () => {
@@ -204,9 +178,7 @@ describe("PreToolUse / PostToolUse hooks", () => {
       tool_use_id: "e1",
       tool_input: { description: "explore", prompt: "Find alpha.", subagent_type: "Explore" },
     });
-    const firstSpecific = hookSpecific(first);
-    expect((firstSpecific?.updatedInput as Record<string, unknown> | undefined)?.prompt).toContain(EXPLORE_SUBAGENT_GUIDANCE_MARKER);
-    expect(firstSpecific?.additionalContext).toBeUndefined();
+    expect(hookSpecific(first)).toBeUndefined();
 
     const second = await hook("pre-tool", {
       session_id: session,
@@ -247,9 +219,7 @@ describe("PreToolUse / PostToolUse hooks", () => {
         tool_use_id: id,
         tool_input: { description: "explore", prompt: "Find alpha.", subagent_type: "Explore" },
       });
-      const specific = hookSpecific(output);
-      expect(specific?.additionalContext).toBeUndefined();
-      expect((specific?.updatedInput as Record<string, unknown>).subagent_type).toBe("Explore");
+      expect(hookSpecific(output)).toBeUndefined();
     }
 
     // Broad Grep/Glob reminders after index use must not claim the index was never used.

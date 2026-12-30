@@ -20,7 +20,7 @@ ZCode 插件：为 ZCode 项目维护一份**持久的代码与文档索引**（
 
 - MCP server `code-index` 随会话启动（`alwaysLoad`，不经过 ToolSearch 延迟加载）。
 - `SessionStart` hook 告知模型索引是否可用 / 是否仍在建立；`UserPromptSubmit` hook 在问题命中“调用链 / 引用 / 定义在哪”等关键词时追加提示。
-- `PreToolUse` / `PostToolUse` hook：派发 `Agent`/`Task` 子代理时自动追加 code-index 指引——普通子代理（可继承父会话 MCP 工具）追加 `[code-index subagent guidance]` 工具用法（已有标记时不重复）；`Explore` 子代理追加 `[code-index subagent guidance: Explore]` 说明其无索引工具、直接读取父会话用索引定位好的文件（若提示里带通用指引会被替换）。按会话统计索引工具使用情况，在主会话未先用索引时对连续的大范围 `Grep`/`Glob`/`Explore` 注入提醒（同一连续段不重复，使用索引工具后重置；已用过索引后再派发 Explore 不再提醒）；`PostToolUse` 在搜索命中大量文件（≥ 10 个文件或结果被截断）时补发提醒。
+- `PreToolUse` / `PostToolUse` hook：派发 `Agent`/`Task` 子代理时，仅对普通子代理（可继承父会话 MCP 工具）自动追加 `[code-index subagent guidance]` 工具用法（已有标记时不重复）；`Explore` 子代理的提示原样保留、不注入任何 code-index 指引。按会话统计索引工具使用情况，在主会话未先用索引时对连续的大范围 `Grep`/`Glob`/`Explore` 注入提醒（同一连续段不重复，使用索引工具后重置；已用过索引后再派发 Explore 不再提醒）；`PostToolUse` 在搜索命中大量文件（≥ 10 个文件或结果被截断）时补发提醒。
 - skill `code-index` 说明工具选择与规则。
 - 左侧主导航「索引管理」与右侧边栏启动器（或命令 `open-index-manager`）打开索引管理面板（ZCode 扩展视图）。
 

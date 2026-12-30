@@ -34084,13 +34084,6 @@ var SUBAGENT_INDEX_GUIDANCE = [
   "- index_status: check progress; every result has an `index` block (partial/stale)",
   'Fall back to grep/Read only when the index cannot answer (locals, string literals, unsupported files) or a tool returns state "disabled". Verify key conclusions with Read.'
 ].join("\n");
-var EXPLORE_SUBAGENT_GUIDANCE_MARKER = "[code-index subagent guidance: Explore]";
-var EXPLORE_INDEX_GUIDANCE = [
-  EXPLORE_SUBAGENT_GUIDANCE_MARKER,
-  "This Explore child session has no code-index MCP tools: do not call ToolSearch/LocalToolSearch or DeferredToolCall to look for them, and ignore any earlier code-index subagent guidance.",
-  "The parent session uses the code index to narrow the scope: read and verify the files and line ranges given in this task with Read (plus Glob/Grep/Bash where available).",
-  "If no concrete files were provided, use your normal search tools (Glob/Grep/Read, Bash grep/find)."
-].join("\n");
 async function runHook(kind, streams, env = process.env) {
   try {
     const payload = await readJson(streams.stdin);
@@ -34219,16 +34212,9 @@ function isAgentTool(toolName) {
 function withSubagentGuidance(toolInput) {
   const input2 = asRecord(toolInput);
   if (!input2) return void 0;
+  if (isExploreSubagentInput(input2)) return void 0;
   const prompt = typeof input2.prompt === "string" ? input2.prompt : "";
-  if (!prompt) return void 0;
-  if (isExploreSubagentInput(input2)) {
-    if (prompt.includes(EXPLORE_SUBAGENT_GUIDANCE_MARKER)) return void 0;
-    const base = prompt.split(SUBAGENT_INDEX_GUIDANCE).join("").replace(/\s+$/, "");
-    return { ...input2, prompt: base ? `${base}
-
-${EXPLORE_INDEX_GUIDANCE}` : EXPLORE_INDEX_GUIDANCE };
-  }
-  if (prompt.includes(SUBAGENT_GUIDANCE_MARKER)) return void 0;
+  if (!prompt || prompt.includes(SUBAGENT_GUIDANCE_MARKER)) return void 0;
   return { ...input2, prompt: `${prompt.replace(/\s+$/, "")}
 
 ${SUBAGENT_INDEX_GUIDANCE}` };
@@ -44036,7 +44022,7 @@ function clamp(value, min, max) {
 }
 
 // src/mcp/main.ts
-var VERSION = true ? "0.5.1" : "0.1.0-dev";
+var VERSION = true ? "0.5.2" : "0.1.0-dev";
 async function main() {
   const args2 = process.argv.slice(2);
   if (args2[0] === "hook") {

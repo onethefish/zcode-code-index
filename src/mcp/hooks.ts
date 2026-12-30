@@ -67,14 +67,6 @@ export const SUBAGENT_INDEX_GUIDANCE = [
   'Fall back to grep/Read only when the index cannot answer (locals, string literals, unsupported files) or a tool returns state "disabled". Verify key conclusions with Read.',
 ].join("\n");
 
-export const EXPLORE_SUBAGENT_GUIDANCE_MARKER = "[code-index subagent guidance: Explore]";
-export const EXPLORE_INDEX_GUIDANCE = [
-  EXPLORE_SUBAGENT_GUIDANCE_MARKER,
-  "This Explore child session has no code-index MCP tools: do not call ToolSearch/LocalToolSearch or DeferredToolCall to look for them, and ignore any earlier code-index subagent guidance.",
-  "The parent session uses the code index to narrow the scope: read and verify the files and line ranges given in this task with Read (plus Glob/Grep/Bash where available).",
-  "If no concrete files were provided, use your normal search tools (Glob/Grep/Read, Bash grep/find).",
-].join("\n");
-
 interface ToolWatchState {
   version: 1;
   sessionId: string;
@@ -169,10 +161,9 @@ function toolHookOutput(
     }
 
     // Fixed index-tool guidance is appended to subagent dispatch prompts. Explore child
-    // sessions have no code-index MCP tools, so they get a dedicated note instead of the
-    // tool-usage guidance (the hook runs for the main session and, where the host applies
-    // hooks to child sessions, for subagent tool calls too, so the guidance stays
-    // effective either way).
+    // sessions have no code-index MCP tools, so their prompts are left untouched (the hook
+    // runs for the main session and, where the host applies hooks to child sessions, for
+    // subagent tool calls too, so the guidance stays effective either way).
     const updatedInput = isAgentTool(toolName) ? withSubagentGuidance(toolInput) : undefined;
     const broad = detectBroadTool(toolName, toolInput, cwd);
     let reminder: string | undefined;
@@ -263,16 +254,11 @@ function isAgentTool(toolName: string): boolean {
 function withSubagentGuidance(toolInput: unknown): Record<string, unknown> | undefined {
   const input = asRecord(toolInput);
   if (!input) return undefined;
+  // Explore child sessions have no code-index MCP tools; do not inject any guidance into
+  // their dispatch prompt.
+  if (isExploreSubagentInput(input)) return undefined;
   const prompt = typeof input.prompt === "string" ? input.prompt : "";
-  if (!prompt) return undefined;
-  if (isExploreSubagentInput(input)) {
-    if (prompt.includes(EXPLORE_SUBAGENT_GUIDANCE_MARKER)) return undefined;
-    // The parent agent (or an older hook) may have appended the generic index-tool
-    // guidance to an Explore prompt; replace it because Explore has no code-index tools.
-    const base = prompt.split(SUBAGENT_INDEX_GUIDANCE).join("").replace(/\s+$/, "");
-    return { ...input, prompt: base ? `${base}\n\n${EXPLORE_INDEX_GUIDANCE}` : EXPLORE_INDEX_GUIDANCE };
-  }
-  if (prompt.includes(SUBAGENT_GUIDANCE_MARKER)) return undefined;
+  if (!prompt || prompt.includes(SUBAGENT_GUIDANCE_MARKER)) return undefined;
   return { ...input, prompt: `${prompt.replace(/\s+$/, "")}\n\n${SUBAGENT_INDEX_GUIDANCE}` };
 }
 

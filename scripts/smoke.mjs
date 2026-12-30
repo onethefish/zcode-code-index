@@ -323,7 +323,7 @@ try {
         session_id: "smoke-agent",
         tool_name: "Agent",
         tool_use_id: "call-smoke-agent",
-        tool_input: { description: "explore", prompt: "Find alpha.", subagent_type: "Explore" },
+        tool_input: { description: "find alpha", prompt: "Find alpha.", subagent_type: "general-purpose" },
       })}\n`,
     );
   });
@@ -332,6 +332,23 @@ try {
     agentPre.hookSpecificOutput?.hookEventName === "PreToolUse" && /code-index subagent guidance/.test(agentPre.hookSpecificOutput?.updatedInput?.prompt || ""),
     "hook pre-tool appends subagent guidance",
   );
+
+  const explorePreOut = await new Promise((done) => {
+    const p = spawn(process.execPath, [serverPath, "hook", "pre-tool"], { env: hookEnv, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", (c) => (out += String(c)));
+    p.on("close", () => done(out));
+    p.stdin.end(
+      `${JSON.stringify({
+        cwd: project,
+        session_id: "smoke-explore",
+        tool_name: "Agent",
+        tool_use_id: "call-smoke-explore",
+        tool_input: { description: "explore", prompt: "Find alpha.", subagent_type: "Explore" },
+      })}\n`,
+    );
+  });
+  check(explorePreOut.trim() === "", "hook pre-tool leaves Explore dispatch prompts untouched");
 
   const postOut = await new Promise((done) => {
     const p = spawn(process.execPath, [serverPath, "hook", "post-tool"], { env: hookEnv, stdio: ["pipe", "pipe", "pipe"] });
@@ -398,7 +415,7 @@ try {
   const viewDefs = new Map();
   const commandHandlers = new Map();
   const fakeCtx = {
-    extension: { id: "zcode-code-index@smoke", version: "0.5.1", path: pluginDir, dataPath: dataDir },
+    extension: { id: "zcode-code-index@smoke", version: "0.5.2", path: pluginDir, dataPath: dataDir },
     log: { info() {}, warn() {}, error() {} },
     commands: { register(id, handler) { commandHandlers.set(id, handler); return { dispose() {} }; } },
     views: {
