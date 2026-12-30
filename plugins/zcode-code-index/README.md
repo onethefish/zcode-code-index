@@ -44,16 +44,16 @@ ZCode 插件：为 ZCode 项目维护一份**持久的代码与文档索引**（
 
 | 工具 | 回答的问题 | 关键参数 |
 | --- | --- | --- |
-| `search_symbol` | X 在哪定义、有哪些同名声明 | `query`（精确 → 前缀 → 包含）、`kind`、`container`、`paths`、`limit` |
+| `search_symbol` | X 在哪定义、有哪些同名声明 | `query`（精确 → 前缀 → 包含）、`mode`、`kind`、`paths`、`limit`（默认 30）；命中精简为 `name`、去包名的 `container`、`file:line`、`signature` |
 | `get_file_structure` | 这个文件声明了什么（嵌套大纲、签名、文档首行）；文档文件返回嵌套标题大纲 | `file` |
 | `get_symbol_at` | 某行某列是什么符号、这个名字解析到哪个声明 | `file`、`line`、`column`（1-based） |
 | `find_references` | 谁引用 / 调用 / 继承 / 构造 / 注解了 X | `name`、`container`、`file`+`line`；返回 `references`（带 `confidence`）、`files`、`filesList`、`typeMentions`、`otherDeclarations` |
 | `analyze_calls` | 调用链：谁调用 X、X 调用了谁 | `name`、`direction: incoming\|outgoing`、`depth`、`maxNodes` |
-| `search_docs` | 在文档里查关键词 / 需求、设计、PRD、README 内容 | `query`（空白分词、默认 AND；可匹配标题、标题路径与正文；短语可加引号，支持 `“”` / `「」`）、`paths`、`limit`、`mode`（`auto` 默认：全部词无命中时自动放宽为任一词命中并按匹配词数排序；`all` 严格 AND；`any` 直接部分匹配）；返回匹配章节的标题路径、行号、片段（宽松匹配含 `matchedTerms`） |
-| `search_file` | 按文件名找文件（遵守 .gitignore） | `pattern`（glob） |
+| `search_docs` | 在文档里查关键词 / 需求、设计、PRD、README 内容 | `query`（空白分词、默认 AND；可匹配标题、标题路径与正文；短语可加引号，支持 `“”` / `「」`）、`paths`、`limit`（默认 15）、`mode`（`auto` 默认：全部词无命中时自动放宽为任一词命中并按匹配词数排序；`all` 严格 AND，无全匹配时附带 `partialMatches`；`any` 直接部分匹配）；返回匹配章节的标题路径、行号、`行号: 文本` 片段（每节最多 3 行；宽松匹配含 `matchedTerms`） |
+| `search_file` | 按文件名找文件（遵守 .gitignore） | `pattern`（glob）、`paths`、`limit`；按目录分组返回 `folders[{dir, files}]` |
 | `index_status` | 索引进度、是否部分 / 过期 | 含 `docSections` 等统计 |
 
-每个结果都带 `index` 块：`partial: true` 表示仍在后台索引，结果可能不全；`stale: true` 表示文件列表较久未刷新。`confidence` 为 `low` / `medium` 的引用是按名字 + import / 包规则推断的，关键结论应 `Read` 对应位置确认。
+每个结果都带 `index` 块：`partial: true` 表示仍在后台索引，结果可能不全；`stale: true` 表示文件列表较久未刷新。`confidence` 为 `low` / `medium` 的引用是按名字 + import / 包规则推断的，关键结论应 `Read` 对应位置确认。工具结果会被之后的每次请求重复携带，所以刻意精简，且 `search_symbol` / `search_docs` 的列表超过约 12k 字符时截掉尾部条目并在 `hint` 中提示收窄。
 
 ## 工作方式
 

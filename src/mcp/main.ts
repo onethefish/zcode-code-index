@@ -80,9 +80,8 @@ async function serve(): Promise<void> {
     }
   };
 
-  const indexNote =
-    " Answers carry an `index` block: while `index.partial` is true some files are still being indexed, so retry or widen the search if a result seems missing. When indexing is disabled for this workspace the result has state \"disabled\"; fall back to normal search tools.";
-
+  // The `index` block every result carries is explained once, in index_status; repeating
+  // it in every description costs context on each turn of every session.
   const locator = {
     name: z.string().min(1).optional().describe("Declaration name, case-insensitive. Omit only when file + line are given."),
     container: z
@@ -99,14 +98,13 @@ async function serve(): Promise<void> {
     {
       title: "Search Symbol Definitions",
       description:
-        "Find declarations by name across the workspace (classes, functions, methods, fields, types) with file:line and signature. Prefer this over grep or Explore sweeps whenever a symbol name or fragment is known and the question is where it is declared, what overloads exist, or what a name refers to." +
-        indexNote,
+        "Find declarations by name across the workspace (classes, functions, methods, fields, types) with file:line and signature. Use before grep or Explore when a name or fragment is known: where it is declared, which overloads exist, what a name refers to. Hits are ranked by relevance; their `container` comes without the package prefix and is accepted as-is by find_references / analyze_calls.",
       inputSchema: {
         query: z.string().min(1).describe("Symbol name or fragment."),
         mode: z.enum(["auto", "exact", "prefix", "contains"]).optional().describe("auto: exact, then prefix, then substring until enough matches."),
         kind: locator.kind,
         paths: z.array(z.string()).optional().describe("Only these project-relative directories/files."),
-        limit: z.number().int().positive().optional().describe("Max results, default 50."),
+        limit: z.number().int().positive().optional().describe("Max hits, default 30, ranked by relevance; raise only if `truncated` hides what you need."),
       },
     },
     (input) => guard((pipeline) => searchSymbol({ pipeline, projectRoot: root }, input)),
@@ -117,16 +115,15 @@ async function serve(): Promise<void> {
     {
       title: "Search Documentation",
       description:
-        "Keyword search across indexed documentation files (Markdown .md/.markdown/.mdx and plain text .txt) in the workspace, returning matching sections with heading breadcrumbs, line numbers and snippets. Prefer this over grep whenever the question is about requirements, design docs, PRDs, READMEs or other documentation. Whitespace-separated terms are AND-ed within a section by default; quote a phrase to match it verbatim. When no section contains all terms, mode 'auto' (the default) relaxes to sections matching any term, ranked by matched term count and annotated with `matchedTerms`." +
-        indexNote,
+        "Keyword search over indexed documentation (Markdown .md/.markdown/.mdx, plain text .txt): matching sections with heading path, line range and up to three matching lines each. Use before grep for requirements, design docs, PRDs, READMEs. Terms are AND-ed within a section; quote a phrase to match it verbatim. Results are capped in size: narrow with `paths` or fewer terms.",
       inputSchema: {
         query: z.string().min(1).describe("Keywords to search; multiple terms are AND-ed within a section (see mode for partial fallback)."),
         paths: z.array(z.string()).optional().describe("Only these project-relative directories/files."),
-        limit: z.number().int().positive().optional().describe("Max matching sections, default 20."),
+        limit: z.number().int().positive().optional().describe("Max sections, default 15."),
         mode: z
           .enum(["auto", "all", "any"])
           .optional()
-          .describe("auto (default): all terms, falling back to any term when nothing matches all; all: require every term; any: allow partial matches ranked by matched term count."),
+          .describe("auto (default): all terms, falling back to any term when nothing matches all; all: every term only, plus `partialMatches` when nothing matches; any: partial matches ranked by matched term count."),
       },
     },
     (input) => guard((pipeline) => searchDocs({ pipeline, projectRoot: root }, input)),
@@ -137,8 +134,7 @@ async function serve(): Promise<void> {
     {
       title: "File Outline",
       description:
-        "Outline of one source file: every declaration with line ranges, nested by its container, plus signatures and doc lines. For documentation files (.md/.markdown/.mdx/.txt) returns the nested heading outline instead (plain text has no headings). Use it instead of reading a long file just to learn what it declares." +
-        indexNote,
+        "Outline of one file: every declaration with line range, nested by container, with signature and doc line; for documentation files (.md/.txt) the nested heading outline. Use instead of reading a long file just to learn what it declares, then Read only the line ranges you need.",
       inputSchema: { file: z.string().min(1).describe("Project-relative file path.") },
     },
     (input) => guard((pipeline) => getFileStructure({ pipeline, projectRoot: root }, input)),
@@ -149,8 +145,7 @@ async function serve(): Promise<void> {
     {
       title: "Symbol At Position",
       description:
-        "What sits at a source position: the enclosing declaration, and when the position is on a name or call, the declaration(s) it resolves to with a confidence level. This is go-to-definition." +
-        indexNote,
+        "Go-to-definition: the declaration enclosing a source position and, when the position is on a name or call, the declaration(s) it resolves to with a confidence level.",
       inputSchema: {
         file: z.string().min(1).describe("Project-relative file path."),
         line: z.number().int().positive().describe("1-based line."),
@@ -165,8 +160,7 @@ async function serve(): Promise<void> {
     {
       title: "Find References",
       description:
-        "Places that use a declaration: call sites, constructor uses, inheritance, annotations and value uses, resolved with import and package awareness rather than string matching. Use for 'where is X used', 'who extends/implements X', 'who constructs X' before any text search. Several declarations may share a name: pass `container`, or `file` + `line`, to pick one." +
-        indexNote,
+        "Usages of a declaration: call sites, constructor uses, inheritance, annotations and value uses, resolved with import and package awareness rather than text matching. Use for 'where is X used', 'who extends/implements/constructs X' before any text search. Several declarations may share a name: pass `container`, or `file` + `line`, to pick one.",
       inputSchema: {
         ...locator,
         limit: z.number().int().positive().optional().describe("Max reference entries, default 100. `filesList` always lists every file."),
@@ -180,8 +174,7 @@ async function serve(): Promise<void> {
     {
       title: "Call Hierarchy",
       description:
-        "Call hierarchy of a function or method: incoming = who calls it, outgoing = what it calls, expanded `depth` levels with call-site file:line. Prefer this over text search for call-chain and impact questions: it uses resolved call sites, not string matches, so same-named unrelated functions are not mixed in." +
-        indexNote,
+        "Call hierarchy of a function or method: incoming = who calls it, outgoing = what it calls, expanded `depth` levels with call-site file:line. Use for call-chain and impact questions: resolved call sites, so same-named unrelated functions are not mixed in.",
       inputSchema: {
         ...locator,
         direction: z.enum(["incoming", "outgoing"]).describe("incoming: callers. outgoing: callees."),
@@ -197,12 +190,11 @@ async function serve(): Promise<void> {
     {
       title: "Search Files",
       description:
-        "Find files by glob over the workspace's git-aware file listing (.gitignore respected). Patterns without '/' match at any depth (`Foo*.ts`, `*Index*.java`)." +
-        indexNote,
+        "Find files by glob over the workspace's git-aware file listing (.gitignore respected; case-insensitive on Windows). Patterns without '/' match at any depth (`Foo*.ts`, `*Index*.java`). Results are grouped by folder: the full path is `dir` + '/' + file name.",
       inputSchema: {
         pattern: z.string().min(1).describe("Glob: `**`, `*`, `?`, `[...]`, `{a,b}`."),
         paths: z.array(z.string()).optional().describe("Only these project-relative directories."),
-        limit: z.number().int().positive().optional().describe("Max results, default 100."),
+        limit: z.number().int().positive().optional().describe("Max files, default 100."),
       },
     },
     (input) => guard((pipeline) => searchFile({ pipeline, projectRoot: root }, input)),
@@ -213,7 +205,7 @@ async function serve(): Promise<void> {
     {
       title: "Index Status",
       description:
-        "State of the workspace code and documentation index: files discovered/indexed/pending, symbol/reference/document-section counts and background progress. Indexing starts automatically with the session when enabled; other code-index tools answer with partial results until filesPending is 0. Returns state \"disabled\" when the user turned the index off for this workspace.",
+        "State of the workspace code and documentation index: files discovered/indexed/pending, symbol/reference/document-section counts and background progress. Every code-index result carries an `index` block: while `index.partial` is true some files are still being indexed, so retry or widen the search if a result seems missing. Indexing starts automatically with the session when enabled. Returns state \"disabled\" when the user turned the index off for this workspace; then fall back to normal search tools.",
       inputSchema: {},
     },
     () => guard((pipeline) => indexStatus({ pipeline, projectRoot: root })),

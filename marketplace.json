@@ -18,7 +18,7 @@
         "en": "Workspace code and documentation index for ZCode agents: symbol search, file outline, go-to-definition, reference lookup and call hierarchy over an incremental tree-sitter index, plus sectioned Markdown/plain-text document indexing with keyword search. Persisted per ZCode project (all of its source folders). Includes an Index Manager panel to enable/disable indexing per project and update or delete each project's index. Use it instead of text search and broad Explore sweeps for 'where is X defined', 'who calls X', 'what does this file declare' and keyword searches in requirements, design docs, PRDs or READMEs.",
         "zh-CN": "面向 ZCode agent 的工作区代码与文档索引：按 ZCode 项目（含项目的全部源文件夹）持久化的增量 tree-sitter 索引，提供符号搜索、文件大纲、定义跳转、引用查找与调用层级，同时索引 Markdown/纯文本文档的章节与正文并支持关键词检索（search_docs）；内置「索引管理」面板，可按项目启用/关闭索引，并主动更新或删除项目的索引。回答“X 在哪定义”“谁调用 X”“这个文件声明了什么”以及在需求、设计、PRD、README 中查关键词时，用它替代文本搜索和大范围 Explore 扫描。"
       },
-      "version": "0.5.3",
+      "version": "0.5.4",
       "author": {
         "name": "fish001"
       },

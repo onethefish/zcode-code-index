@@ -27,8 +27,7 @@ const DOC_PROMPT_TRIGGERS =
   /(文档|需求|prd|readme|规范|设计稿|设计文档|说明文档|方案文档|需求文档|研发文档|接口文档|wiki|\b(docs?|documentation|requirements?|specs?|design[- ]docs?|readme)\b)/i;
 
 const TOOL_POINTER =
-  "Use the code-index tools before grep or broad Explore sweeps: search_symbol, get_file_structure, get_symbol_at, find_references, analyze_calls and search_file for code symbols, outlines, calls and files, " +
-  "and search_docs for keyword search across indexed documentation (Markdown/plain text: PRDs, design docs, READMEs, specs). Verify with Read before citing. " +
+  "Query the index before grep, Read or Explore: search_symbol finds declarations (then analyze_calls / find_references for calls and usages), search_docs searches Markdown and plain-text docs, get_file_structure gives a file's line ranges so you Read only those. " +
   "Before dispatching an Explore subagent, locate the relevant files with the index and pass concrete paths and line ranges in the prompt; Explore child sessions cannot call code-index tools.";
 
 const INDEX_TOOL_NAMES = new Set([
@@ -66,6 +65,19 @@ export const SUBAGENT_INDEX_GUIDANCE = [
   "- index_status: check progress; every result has an `index` block (partial/stale)",
   'Fall back to grep/Read only when the index cannot answer (locals, string literals, unsupported files) or a tool returns state "disabled". Verify key conclusions with Read.',
 ].join("\n");
+
+export const EXPLORE_GUIDANCE_MARKER = "[code-index explore guidance]";
+/**
+ * Appended to Explore dispatches. Explore has no code-index tools, so instead of
+ * tool guidance it gets reading discipline: in measured sessions whole-file reads
+ * and context-dump greps inside Explore dominated the session's token use.
+ */
+export const EXPLORE_GUIDANCE = [
+  EXPLORE_GUIDANCE_MARKER,
+  "Paths in this prompt are repo-root relative: start from them instead of surveying the repo, and don't look for code-index tools (this session has none).",
+  "Read only the line ranges you need (offset/limit) and locate in long files with `grep -n` first; keep command output short (`| head`, `grep -n`, no `-A/-C` dumps).",
+  "Report compactly: bullet findings with file:line, no code dumps.",
+].join(" ");
 
 interface ToolWatchState {
   version: 1;
@@ -160,10 +172,10 @@ function toolHookOutput(
       return undefined;
     }
 
-    // Fixed index-tool guidance is appended to subagent dispatch prompts. Explore child
-    // sessions have no code-index MCP tools, so their prompts are left untouched (the hook
-    // runs for the main session and, where the host applies hooks to child sessions, for
-    // subagent tool calls too, so the guidance stays effective either way).
+    // Subagent dispatch prompts get fixed guidance appended: index-tool guidance for
+    // agents that inherit the MCP tools, reading guidance for Explore (it runs without
+    // code-index tools). The hook runs for the main session and, where the host applies
+    // hooks to child sessions, for subagent tool calls too, so either way it stays effective.
     const updatedInput = isAgentTool(toolName) ? withSubagentGuidance(toolInput) : undefined;
     const broad = detectBroadTool(toolName, toolInput, cwd);
     let reminder: string | undefined;
@@ -254,12 +266,13 @@ function isAgentTool(toolName: string): boolean {
 function withSubagentGuidance(toolInput: unknown): Record<string, unknown> | undefined {
   const input = asRecord(toolInput);
   if (!input) return undefined;
-  // Explore child sessions have no code-index MCP tools; do not inject any guidance into
-  // their dispatch prompt.
-  if (isExploreSubagentInput(input)) return undefined;
   const prompt = typeof input.prompt === "string" ? input.prompt : "";
-  if (!prompt || prompt.includes(SUBAGENT_GUIDANCE_MARKER)) return undefined;
-  return { ...input, prompt: `${prompt.replace(/\s+$/, "")}\n\n${SUBAGENT_INDEX_GUIDANCE}` };
+  if (!prompt) return undefined;
+  const explore = isExploreSubagentInput(input);
+  const guidance = explore ? EXPLORE_GUIDANCE : SUBAGENT_INDEX_GUIDANCE;
+  const marker = explore ? EXPLORE_GUIDANCE_MARKER : SUBAGENT_GUIDANCE_MARKER;
+  if (prompt.includes(marker)) return undefined;
+  return { ...input, prompt: `${prompt.replace(/\s+$/, "")}\n\n${guidance}` };
 }
 
 function isExploreSubagentInput(input: Record<string, unknown>): boolean {

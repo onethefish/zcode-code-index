@@ -1,24 +1,15 @@
 import type { DocSectionRow } from "../index/store.js";
 
-export interface DocLineHit {
-  /** 1-based line in the file. */
-  line: number;
-  /** Trimmed line text, clipped around the first match. */
-  text: string;
-}
-
 export interface DocSectionMatch {
   file: string;
-  /** Heading text ('' for the preamble or plain-text files). */
-  heading: string;
   /** Heading breadcrumb including this heading (`A > B`); '' for preamble. */
   headingPath: string;
   level: number;
   /** 1-based line of the heading (preamble: 1). */
   line: number;
   endLine: number;
-  occurrences: number;
-  lines: DocLineHit[];
+  /** `line: text` excerpts, at most MAX_LINES_PER_SECTION, each clipped around the first match. */
+  lines: string[];
   /** Original query terms found in this section; only present for any-term (relaxed) matches. */
   matchedTerms?: string[];
 }
@@ -38,8 +29,8 @@ export interface DocOutlineNode {
   children: DocOutlineNode[];
 }
 
-const MAX_LINES_PER_SECTION = 5;
-const SNIPPET_LENGTH = 200;
+const MAX_LINES_PER_SECTION = 3;
+const SNIPPET_LENGTH = 160;
 
 /**
  * Splits a query into whitespace-separated terms; double-quoted phrases stay one term.
@@ -124,11 +115,11 @@ export function findDocMatches(
       }
     }
     let occurrences = titleOccurrences + pathOccurrences;
-    const lines: DocLineHit[] = [];
+    const lines: string[] = [];
     if (titleOccurrences > 0 || pathOccurrences > 0) {
       // Show the breadcrumb when an ancestor heading matched; it also contains this heading's title.
       const header = pathOccurrences > 0 && row.path ? row.path : row.title;
-      lines.push({ line: row.line, text: clipSnippet(header, matchedTermsLower) });
+      lines.push(`${row.line}: ${clipSnippet(header, matchedTermsLower)}`);
     }
     const bodyLines = row.content.split("\n");
     for (let index = 0; index < bodyLines.length; index++) {
@@ -140,18 +131,16 @@ export function findDocMatches(
       if (lineOccurrences === 0) continue;
       occurrences += lineOccurrences;
       if (lines.length < MAX_LINES_PER_SECTION) {
-        lines.push({ line: row.contentStartLine + index, text: clipSnippet(text, matchedTermsLower) });
+        lines.push(`${row.contentStartLine + index}: ${clipSnippet(text, matchedTermsLower)}`);
       }
     }
     if (lines.length === 0) continue;
     const match: DocSectionMatch = {
       file: row.file,
-      heading: row.title,
       headingPath: row.path,
       level: row.level,
       line: row.line,
       endLine: row.endLine,
-      occurrences,
       lines,
     };
     if (!requireAll) match.matchedTerms = matchedIndices.map((index) => terms[index]!);

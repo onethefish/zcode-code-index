@@ -12,7 +12,8 @@ ZCode 自带的代码与文档索引能力：对 ZCode 项目（可包含多个�
 4. **失败不空转**：解析失败（含 tree-sitter abort）的文件保持 `error` 直到文件变化；每个进程启动时重试一次。单批写入失败逐文件重试，不阻塞队列。
 5. **单写多读**：同一项目同一时刻只有一个进程写库（文件锁）；所有进程可读。
 6. **诚实标注**：结果附 `index` 块（state、partial、stale、progress）；引用解析附 `confidence`；同名声明列入 `otherDeclarations`。
-7. **主动使用**：工具 `alwaysLoad`；skill 说明何时用哪个工具；`SessionStart` 与 `UserPromptSubmit` hook 在合适时机提醒模型；`PreToolUse` / `PostToolUse` hook 在每次 `Agent`/`Task` 派发提示末尾追加固定索引指引（已有 `[code-index subagent guidance]` 标记不重复），按会话统计索引工具使用情况，对工作区/目录级 `Grep`/`Glob` 与 `Explore` 派发连续未使用索引时提醒一次（使用任一索引工具后重置），并在 `Grep`/`Glob` 返回大量文件（≥ 10 或截断）时补发提醒。hook 失败不影响会话。
+7. **主动使用**：工具 `alwaysLoad`；skill 说明何时用哪个工具；`SessionStart` 与 `UserPromptSubmit` hook 在合适时机提醒模型；`PreToolUse` / `PostToolUse` hook 在每次 `Agent`/`Task` 派发提示末尾追加固定指引（已有标记不重复）：能继承 MCP 工具的子代理得到索引工具指引 `[code-index subagent guidance]`，没有索引工具的 `Explore` 得到读取纪律指引 `[code-index explore guidance]`（只读所需行范围、长文件先 `grep -n` 定位、命令输出从简、报告精简——实测会话中 Explore 整文件读取占了总会话 token 的大头）；按会话统计索引工具使用情况，对工作区/目录级 `Grep`/`Glob` 与 `Explore` 派发连续未使用索引时提醒一次（使用任一索引工具后重置），并在 `Grep`/`Glob` 返回大量文件（≥ 10 或截断）时补发提醒。hook 失败不影响会话。
+11. **结果体积有界**：工具结果进入上下文后会随之后的每次请求重复携带，所以结果刻意精简（`search_symbol` 命中不重复输出 `qualifiedName` / `modifiers` / `id` / `column`，`container` 去掉文件包名前缀；`search_docs` 每节最多 3 行 `行号: 文本` 片段、每行截到 160 字符；`search_file` 按目录分组；大纲叶子不带空 `children`），且 `search_symbol` / `search_docs` 的列表序列化超过约 12k 字符时截掉尾部（最不相关）条目并在 `hint` 中提示收窄。
 8. **边界**：代码只索引声明级元素；不做类型检查；文档索引 Markdown（`.md`/`.markdown`/`.mdx`，按 ATX 标题切分章节，忽略围栏代码块、HTML 注释与开头 YAML front matter）与纯文本（`.txt`，整文件一节），不索引 PDF/Word 等二进制文档；单文件 > 2.5 MB 不索引；二进制跳过；不读取 `.gitignore` 忽略的文件。
 9. **按项目开关与管理**：每个项目默认开启，可在扩展视图「索引管理」中关闭 / 重新开启，作用于该项目的全部源文件夹；开关持久化在 `<dataDir>/settings.json`（项目级 `zcodeProjects.<projectId>`，并镜像到各源文件夹 `projects.<rootKey>`；无项目级记录时兼容旧的按文件夹开关，任一文件夹关闭即项目关闭）。关闭时该项目不建立也不使用索引（MCP 工具返回 `disabled: true` / `state: "disabled"`，hooks 不再提示查索引，已打开的后台流水线在约 2 秒内关闭并释放锁）；重新开启后无需重开会话，下次调用惰性恢复。面板可按项目主动「更新索引」（立即扫描全部源文件夹并增量补齐）与「删除索引」（同时关闭开关；数据库被会话占用时通过同目录 `control.json` 延迟到该进程释放后删除）。不属于任何 ZCode 项目的独立文件夹按单文件夹项目管理，遗留索引目录显示为可删除的「未关联索引」。
 10. **多源文件夹**：单源文件夹项目的文件路径保持相对主源文件夹；多源文件夹项目把全部源文件夹的文件以绝对路径（posix）存进同一索引库，跨源文件夹合并查询；`file` 接受绝对路径或 `<源文件夹名>/<相对路径>`，`paths` 过滤支持相对路径（作用于每个源文件夹）、`<源文件夹名>/...` 或绝对路径；结果 `index.roots` / `index_status.roots` 列出全部源文件夹（仅多源文件夹时出现在 `index` 块）。项目源文件夹变化时运行时在维护轮询中检测并重建流水线。
@@ -21,13 +22,13 @@ ZCode 自带的代码与文档索引能力：对 ZCode 项目（可包含多个�
 
 MCP server `code-index`（stdio，Node ≥ 24），工具：
 
-- `search_symbol(query, mode?, kind?, container?, paths?, limit?)` → `symbols[{name, kind, qualifiedName, container, file, line, column, signature, doc}], total, index`
-- `get_file_structure(file)` → `outline[]`（源码：嵌套，含 `kind, name, range, signature, doc, children`；文档：`kind: "document"`, `outline[]` 为嵌套标题 `{name, kind: "heading", level, line, endLine, children}`）
-- `get_symbol_at(file, line, column)` → `symbol, ref, resolved.resolutions[{symbol, confidence, score}]`
-- `find_references(name, container?, file?, line?, kind?)` → `references[{file, line, column, kind, receiver, confidence}], files, filesList, typeMentions, otherDeclarations`
+- `search_symbol(query, mode?, kind?, paths?, limit?)` → `symbols[{name, kind, container?, file, line, endLine?, signature, doc?}], total, truncated, index`（`container` 去掉文件包名前缀，可直接回传给 `container` 入参——按后缀匹配；`limit` 默认 30，序列化超过约 12k 字符时截掉尾部并在 `hint` 提示）
+- `get_file_structure(file)` → `outline[]`（源码：嵌套 `{kind, name, line, endLine?, signature, doc?, children?}`，叶子不带空 `children`、单行声明不带 `endLine`；文档：`kind: "document"`, `outline[]` 为嵌套标题 `{name, level, line, endLine, children?}`）
+- `get_symbol_at(file, line, column)` → `symbol, enclosing, resolved.resolutions[{symbol, confidence}]`（`symbol` 为完整形式，含 `qualifiedName`）
+- `find_references(name, container?, file?, line?, kind?)` → `references[{file, line, kind, receiver?, in, confidence}], files, filesList, typeMentions, otherDeclarations`
 - `analyze_calls(name, container?, file?, line?, direction, depth?, maxNodes?)` → `tree{symbol, file, line, children[{symbol|fileLevel, via[]}]}`
-- `search_docs(query, paths?, limit?, mode?)` → `matches[{file, heading, headingPath, level, line, endLine, occurrences, lines[{line, text}], matchedTerms?}], total, truncated, relaxed?, index`；query 空白分词默认 AND（每个词需出现在同一章节的标题、标题路径或正文中），双引号/中文引号内为短语，不区分大小写、支持中文子串；`paths` 在 SQL 中下推过滤；`mode: "auto"`（默认）在全部词无命中时放宽为任一词命中、按匹配词数与相关度排序并附带 `matchedTerms`/`relaxed: true`/`hint`，`mode: "all"` 严格 AND，`mode: "any"` 直接部分匹配；排序对出现次数封顶并降低隐藏目录权重
-- `search_file(pattern)` → `files[]`
+- `search_docs(query, paths?, limit?, mode?)` → `matches[{file, headingPath, level, line, endLine, lines["line: text"], matchedTerms?}], total, truncated, relaxed?, partialMatches?, index`；query 空白分词默认 AND（每个词需出现在同一章节的标题、标题路径或正文中），双引号/中文引号内为短语，不区分大小写、支持中文子串；每节最多 3 行命中、每行截到 160 字符；`paths` 在 SQL 中下推过滤；`mode: "auto"`（默认）在全部词无命中时放宽为任一词命中、按匹配词数与相关度排序并附带 `matchedTerms`/`relaxed: true`/`hint`，`mode: "all"` 严格 AND 但无全匹配时附带最好的几条 `partialMatches`（免得再跑一轮），`mode: "any"` 直接部分匹配；排序对出现次数封顶并降低隐藏目录权重
+- `search_file(pattern, paths?, limit?)` → `folders[{dir, files[]}]`（按目录分组，完整路径 = `dir` + `/` + 文件名；超过 `limit` 时带 `hint`）
 - `index_status()` → `state, filesIndexed, filesPending, filesFailed, symbols, references, docSections, indexing, partial, stale, projectRoot, roots`
 
 扩展（`.zcode-plugin/plugin.json` 的 `extension`）：入口 `extension-main.mjs`，视图 `index-manager`（`extension-view-index-manager.js`，提供 `list_projects` / `set_project_enabled` / `update_project` / `delete_project` 四个视图工具），命令 `open-index-manager`，并在 `nav.primary` 与 `sidePane.launcher` 提供入口。

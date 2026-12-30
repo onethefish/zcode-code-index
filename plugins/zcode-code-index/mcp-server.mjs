@@ -34053,7 +34053,7 @@ ${resolved.roots.join("\n")}`;
 // src/mcp/hooks.ts
 var SYMBOL_PROMPT_TRIGGERS = /(定义|在哪(声明|定义|实现|用到)|谁(调用|使用|引用|实现|继承)|调用(链|关系|者|树|图|栈)|被谁调用|引用|实现类|子类|父类|继承|符号|跳转|大纲|函数结构|类结构|依赖关系|\b(definition|defined|declare[ds]?|where is|who calls?|callers?|callee|call[- ]?(chain|graph|hierarch|tree|stack)|references?|usages?|us(es|ed by)|implements|extends|subclass|inherit|symbol|outline|go to)\b)/i;
 var DOC_PROMPT_TRIGGERS = /(文档|需求|prd|readme|规范|设计稿|设计文档|说明文档|方案文档|需求文档|研发文档|接口文档|wiki|\b(docs?|documentation|requirements?|specs?|design[- ]docs?|readme)\b)/i;
-var TOOL_POINTER = "Use the code-index tools before grep or broad Explore sweeps: search_symbol, get_file_structure, get_symbol_at, find_references, analyze_calls and search_file for code symbols, outlines, calls and files, and search_docs for keyword search across indexed documentation (Markdown/plain text: PRDs, design docs, READMEs, specs). Verify with Read before citing. Before dispatching an Explore subagent, locate the relevant files with the index and pass concrete paths and line ranges in the prompt; Explore child sessions cannot call code-index tools.";
+var TOOL_POINTER = "Query the index before grep, Read or Explore: search_symbol finds declarations (then analyze_calls / find_references for calls and usages), search_docs searches Markdown and plain-text docs, get_file_structure gives a file's line ranges so you Read only those. Before dispatching an Explore subagent, locate the relevant files with the index and pass concrete paths and line ranges in the prompt; Explore child sessions cannot call code-index tools.";
 var INDEX_TOOL_NAMES = /* @__PURE__ */ new Set([
   "search_symbol",
   "get_file_structure",
@@ -34084,6 +34084,13 @@ var SUBAGENT_INDEX_GUIDANCE = [
   "- index_status: check progress; every result has an `index` block (partial/stale)",
   'Fall back to grep/Read only when the index cannot answer (locals, string literals, unsupported files) or a tool returns state "disabled". Verify key conclusions with Read.'
 ].join("\n");
+var EXPLORE_GUIDANCE_MARKER = "[code-index explore guidance]";
+var EXPLORE_GUIDANCE = [
+  EXPLORE_GUIDANCE_MARKER,
+  "Paths in this prompt are repo-root relative: start from them instead of surveying the repo, and don't look for code-index tools (this session has none).",
+  "Read only the line ranges you need (offset/limit) and locate in long files with `grep -n` first; keep command output short (`| head`, `grep -n`, no `-A/-C` dumps).",
+  "Report compactly: bullet findings with file:line, no code dumps."
+].join(" ");
 async function runHook(kind, streams, env = process.env) {
   try {
     const payload = await readJson(streams.stdin);
@@ -34212,12 +34219,15 @@ function isAgentTool(toolName) {
 function withSubagentGuidance(toolInput) {
   const input2 = asRecord(toolInput);
   if (!input2) return void 0;
-  if (isExploreSubagentInput(input2)) return void 0;
   const prompt = typeof input2.prompt === "string" ? input2.prompt : "";
-  if (!prompt || prompt.includes(SUBAGENT_GUIDANCE_MARKER)) return void 0;
+  if (!prompt) return void 0;
+  const explore = isExploreSubagentInput(input2);
+  const guidance = explore ? EXPLORE_GUIDANCE : SUBAGENT_INDEX_GUIDANCE;
+  const marker = explore ? EXPLORE_GUIDANCE_MARKER : SUBAGENT_GUIDANCE_MARKER;
+  if (prompt.includes(marker)) return void 0;
   return { ...input2, prompt: `${prompt.replace(/\s+$/, "")}
 
-${SUBAGENT_INDEX_GUIDANCE}` };
+${guidance}` };
 }
 function isExploreSubagentInput(input2) {
   const subtype = typeof input2.subagent_type === "string" ? input2.subagent_type.trim().toLowerCase() : "";
@@ -43222,8 +43232,8 @@ function describe6(error62) {
 }
 
 // src/query/docs.ts
-var MAX_LINES_PER_SECTION = 5;
-var SNIPPET_LENGTH = 200;
+var MAX_LINES_PER_SECTION = 3;
+var SNIPPET_LENGTH = 160;
 function splitDocTerms(query) {
   const normalized = query.replace(/[\u201c\u201d\u201e\u201f\u300c\u300d\u300e\u300f]/g, '"');
   const raw = [];
@@ -43292,7 +43302,7 @@ function findDocMatches(rows, terms, limit, options = {}) {
     const lines = [];
     if (titleOccurrences > 0 || pathOccurrences > 0) {
       const header = pathOccurrences > 0 && row.path ? row.path : row.title;
-      lines.push({ line: row.line, text: clipSnippet(header, matchedTermsLower) });
+      lines.push(`${row.line}: ${clipSnippet(header, matchedTermsLower)}`);
     }
     const bodyLines = row.content.split("\n");
     for (let index = 0; index < bodyLines.length; index++) {
@@ -43304,18 +43314,16 @@ function findDocMatches(rows, terms, limit, options = {}) {
       if (lineOccurrences === 0) continue;
       occurrences += lineOccurrences;
       if (lines.length < MAX_LINES_PER_SECTION) {
-        lines.push({ line: row.contentStartLine + index, text: clipSnippet(text, matchedTermsLower) });
+        lines.push(`${row.contentStartLine + index}: ${clipSnippet(text, matchedTermsLower)}`);
       }
     }
     if (lines.length === 0) continue;
     const match = {
       file: row.file,
-      heading: row.title,
       headingPath: row.path,
       level: row.level,
       line: row.line,
       endLine: row.endLine,
-      occurrences,
       lines
     };
     if (!requireAll) match.matchedTerms = matchedIndices.map((index) => terms[index]);
@@ -43681,6 +43689,9 @@ function orderKey(edge) {
 }
 
 // src/mcp/tools.ts
+var RESULT_BUDGET_CHARS = 12e3;
+var MIN_BUDGET_ENTRIES = 5;
+var PARTIAL_MATCHES = 5;
 function indexSummary(status) {
   const summary = {
     state: status.state,
@@ -43694,23 +43705,6 @@ function indexSummary(status) {
   if (status.projectRoots.length > 1) summary.roots = status.projectRoots;
   return summary;
 }
-function symbolHit(symbol2) {
-  const hit = {
-    id: symbol2.id,
-    name: symbol2.name,
-    kind: symbol2.kind,
-    qualifiedName: symbol2.qualifiedName,
-    container: symbol2.container,
-    file: symbol2.file,
-    line: symbol2.line,
-    column: symbol2.column,
-    endLine: symbol2.endLine,
-    signature: symbol2.signature,
-    modifiers: symbol2.modifiers
-  };
-  if (symbol2.doc) hit.doc = symbol2.doc;
-  return hit;
-}
 function normalizeRelative(ctx, path) {
   return ctx.pipeline.normalizeFilePath(path);
 }
@@ -43720,6 +43714,38 @@ function normalizePrefixes(ctx, paths) {
 function withinPrefixes(file2, prefixes) {
   if (prefixes.length === 0) return true;
   return prefixes.some((prefix) => file2 === prefix || file2.startsWith(`${prefix}/`));
+}
+function packageLookup(store) {
+  const cache2 = /* @__PURE__ */ new Map();
+  return (file2) => {
+    let pkg = cache2.get(file2);
+    if (pkg === void 0) {
+      pkg = store.fileByPath(file2)?.package ?? "";
+      cache2.set(file2, pkg);
+    }
+    return pkg;
+  };
+}
+function symbolEntry(symbol2, pkg = "") {
+  const inPackage = pkg !== "" && (symbol2.container === pkg || symbol2.container.startsWith(`${pkg}.`));
+  const container = inPackage ? symbol2.container.slice(pkg.length + 1) : symbol2.container;
+  const entry = { name: symbol2.name, kind: symbol2.kind, file: symbol2.file, line: symbol2.line, signature: symbol2.signature };
+  if (container) entry.container = container;
+  if (symbol2.endLine !== symbol2.line) entry.endLine = symbol2.endLine;
+  if (symbol2.doc) entry.doc = symbol2.doc;
+  return entry;
+}
+function symbolDetail(symbol2, pkg = "") {
+  return { ...symbolEntry(symbol2, pkg), qualifiedName: symbol2.qualifiedName };
+}
+function fitBudget(entries) {
+  if (entries.length <= MIN_BUDGET_ENTRIES) return entries;
+  let used = 0;
+  for (let index = 0; index < entries.length; index++) {
+    used += JSON.stringify(entries[index]).length + 1;
+    if (used > RESULT_BUDGET_CHARS) return entries.slice(0, Math.max(MIN_BUDGET_ENTRIES, index));
+  }
+  return entries;
 }
 async function indexStatus(ctx) {
   const status = await ctx.pipeline.ensureFresh({ maxWaitMs: 0 });
@@ -43749,7 +43775,7 @@ async function indexStatus(ctx) {
 async function searchSymbol(ctx, input2) {
   const status = await ctx.pipeline.ensureFresh();
   const store = ctx.pipeline.store;
-  const limit = clamp(input2.limit ?? 50, 1, 500);
+  const limit = clamp(input2.limit ?? 30, 1, 200);
   const prefixes = normalizePrefixes(ctx, input2.paths);
   const wanted = input2.query.trim();
   const lower = wanted.toLowerCase();
@@ -43773,16 +43799,22 @@ async function searchSymbol(ctx, input2) {
     }
   }
   const filtered = rows.filter((row) => withinPrefixes(row.file, prefixes) && (!kind || row.kind === kind)).sort((a, b) => relevance(a, lower) - relevance(b, lower) || a.qualifiedName.localeCompare(b.qualifiedName));
-  const hits = filtered.slice(0, limit).map(symbolHit);
-  return {
+  const pkgOf = packageLookup(store);
+  const hits = fitBudget(filtered.slice(0, limit).map((symbol2) => symbolEntry(symbol2, pkgOf(symbol2.file))));
+  const result = {
     index: indexSummary(status),
     query: wanted,
     matched,
     total: filtered.length,
-    truncated: filtered.length > limit,
-    symbols: hits,
-    ...hits.length === 0 ? { hint: "No declaration with that name. Try mode 'contains', a shorter fragment, or check index.partial/filesPending." } : {}
+    truncated: filtered.length > hits.length,
+    symbols: hits
   };
+  if (hits.length === 0) {
+    result.hint = "No declaration with that name. Try mode 'contains', a shorter fragment, or check index.partial/filesPending.";
+  } else if (hits.length < Math.min(limit, filtered.length)) {
+    result.hint = `Size cap reached: ${hits.length} of the ${Math.min(limit, filtered.length)} ranked matches fit in about ${RESULT_BUDGET_CHARS / 1e3}k characters. Narrow with paths, kind or a longer query.`;
+  }
+  return result;
 }
 function relevance(symbol2, lower) {
   let score = symbol2.name.toLowerCase() === lower ? 0 : symbol2.name.toLowerCase().startsWith(lower) ? 1 : 2;
@@ -43794,39 +43826,75 @@ async function searchDocs(ctx, input2) {
   const query = input2.query.trim();
   const terms = splitDocTerms(query);
   if (terms.length === 0) return { index: indexSummary(status), error: "Provide one or more keywords to search in documentation." };
-  const limit = clamp(input2.limit ?? 20, 1, 200);
+  const limit = clamp(input2.limit ?? 15, 1, 100);
   const prefixes = normalizePrefixes(ctx, input2.paths);
   const termsLower = terms.map((term) => term.toLowerCase());
   const requestedMode = input2.mode === "all" || input2.mode === "any" ? input2.mode : "auto";
   const fetchRows = (match) => ctx.pipeline.store.searchDocSections(termsLower, prefixes, match).filter((row) => withinPrefixes(row.file, prefixes));
+  const anyTerm = () => findDocMatches(fetchRows("any"), terms, limit, { requireAll: false });
+  const multi = terms.length > 1;
   let fallback = false;
-  let relaxed = requestedMode === "any" && terms.length > 1;
+  let relaxed = requestedMode === "any" && multi;
   let found = findDocMatches(fetchRows(relaxed ? "any" : "all"), terms, limit, { requireAll: !relaxed });
-  if (!relaxed && requestedMode === "auto" && terms.length > 1 && found.total === 0) {
-    const relaxedFound = findDocMatches(fetchRows("any"), terms, limit, { requireAll: false });
-    if (relaxedFound.total > 0) {
+  if (!relaxed && requestedMode === "auto" && multi && found.total === 0) {
+    const partial2 = anyTerm();
+    if (partial2.total > 0) {
       relaxed = true;
       fallback = true;
-      found = relaxedFound;
+      found = partial2;
     }
   }
-  let hint;
-  if (found.matches.length === 0) {
-    hint = terms.length > 1 ? requestedMode === "all" ? "No section contains all terms (terms are AND-ed; quote a phrase for exact wording). Remove a term, or use mode 'auto'/'any' to allow partial matches." : "No section contains any of the terms. Try fewer or broader terms, check index.partial/filesPending, or use paths to narrow." : "No matching documentation section. Indexed docs are Markdown (.md/.markdown/.mdx) and plain text (.txt); use paths to narrow or check index.partial/filesPending.";
-  } else if (fallback) {
-    hint = "No section contains all terms; showing sections that match at least one term, ranked by matched term count (`matchedTerms` lists them). Quote a phrase or use mode 'all' for strict AND.";
-  }
+  const matches = fitBudget(found.matches);
   const result = {
     index: indexSummary(status),
     query,
     terms,
     total: found.total,
-    truncated: found.total > found.matches.length,
-    matches: found.matches
+    truncated: found.total > matches.length,
+    matches
   };
   if (relaxed) result.relaxed = true;
-  if (hint) result.hint = hint;
+  const noneMatched = "No section contains any of the terms. Try fewer or broader terms, check index.partial/filesPending, or use paths to narrow.";
+  const hints = [];
+  if (matches.length > 0 && fallback) {
+    hints.push(
+      "No section contains all terms; showing sections that match at least one term, ranked by matched term count (`matchedTerms` lists them). Quote a phrase or use mode 'all' for strict AND."
+    );
+  }
+  if (matches.length > 0 && matches.length < Math.min(limit, found.total)) {
+    hints.push(`Size cap reached: ${matches.length} of the ${Math.min(limit, found.total)} ranked sections fit in about ${RESULT_BUDGET_CHARS / 1e3}k characters. Narrow with paths or fewer terms.`);
+  }
+  if (matches.length === 0) {
+    if (requestedMode === "all" && multi) {
+      const partial2 = anyTerm();
+      if (partial2.total > 0) {
+        result.partialMatches = fitBudget(partial2.matches.slice(0, PARTIAL_MATCHES));
+        hints.push(
+          "No section contains all terms. `partialMatches` lists the best sections containing at least one term (`matchedTerms`); drop a term or use mode 'auto'/'any' for more."
+        );
+      } else {
+        hints.push(noneMatched);
+      }
+    } else {
+      hints.push(
+        multi ? noneMatched : "No matching documentation section. Indexed docs are Markdown (.md/.markdown/.mdx) and plain text (.txt); use paths to narrow or check index.partial/filesPending."
+      );
+    }
+  }
+  if (hints.length > 0) result.hint = hints.join(" ");
   return result;
+}
+function compactNode(node2) {
+  const compact = { name: node2.name, kind: node2.kind, line: node2.line, signature: node2.signature };
+  if (node2.endLine !== node2.line) compact.endLine = node2.endLine;
+  if (node2.doc) compact.doc = node2.doc;
+  if (node2.children.length > 0) compact.children = node2.children.map(compactNode);
+  return compact;
+}
+function compactHeading(node2) {
+  const compact = { name: node2.name, level: node2.level, line: node2.line, endLine: node2.endLine };
+  if (node2.children.length > 0) compact.children = node2.children.map(compactHeading);
+  return compact;
 }
 async function getFileStructure(ctx, input2) {
   const file2 = normalizeRelative(ctx, input2.file);
@@ -43847,7 +43915,7 @@ async function getFileStructure(ctx, input2) {
       kind: "document",
       status: row.status,
       sections: sections.length,
-      outline: buildDocOutline(sections)
+      outline: buildDocOutline(sections).map(compactHeading)
     };
     if (row.status !== "indexed") result.hint = `This file is ${row.status}, so its sections may be missing or stale. Retry after indexing completes or check index_status.`;
     return result;
@@ -43871,7 +43939,7 @@ async function getFileStructure(ctx, input2) {
     package: row.package,
     status: row.status,
     declarations: symbols.length,
-    outline: roots
+    outline: roots.map(compactNode)
   };
 }
 async function getSymbolAt(ctx, input2) {
@@ -43890,9 +43958,10 @@ async function getSymbolAt(ctx, input2) {
       hint: "This is a documentation file; it has no symbol declarations. Use get_file_structure for its heading outline or search_docs for its text."
     };
   }
+  const pkgOf = packageLookup(store);
   const covering = store.symbolsInFile(row.id).filter((symbol2) => rangeCovers(symbol2, input2.line)).sort((a, b) => span(a) - span(b));
   const innermost = covering[0];
-  const enclosingChain = covering.map((symbol2) => symbolHit(symbol2));
+  const enclosingChain = covering.map((symbol2) => symbolEntry(symbol2, pkgOf(symbol2.file)));
   const candidates = store.refsInFileRange(row.id, input2.line, input2.line).filter((ref) => column >= ref.column && column < Math.max(ref.endColumn, ref.column + 1));
   const reference = candidates.sort((a, b) => a.column - b.column)[0];
   let resolved;
@@ -43901,7 +43970,7 @@ async function getSymbolAt(ctx, input2) {
     const resolutions = resolveRef2(store, reference, context);
     resolved = {
       reference: { name: reference.name, kind: reference.kind, receiver: reference.receiver, range: { startLine: reference.line, startColumn: reference.column, endLine: reference.endLine, endColumn: reference.endColumn } },
-      resolutions: resolutions.slice(0, 5).map((entry) => ({ confidence: entry.confidence, symbol: symbolHit(entry.candidate) }))
+      resolutions: resolutions.slice(0, 5).map((entry) => ({ confidence: entry.confidence, symbol: symbolDetail(entry.candidate, pkgOf(entry.candidate.file)) }))
     };
   }
   const result = {
@@ -43909,7 +43978,7 @@ async function getSymbolAt(ctx, input2) {
     file: file2,
     position: { line: input2.line, column }
   };
-  if (innermost) result.symbol = symbolHit(innermost);
+  if (innermost) result.symbol = symbolDetail(innermost, pkgOf(innermost.file));
   if (covering.length > 1) result.enclosing = enclosingChain;
   if (resolved) result.resolved = resolved;
   if (!innermost && !resolved) result.hint = "No declaration or reference at this position (blank line, comment, or a name the index does not track).";
@@ -43939,9 +44008,11 @@ async function findReferences(ctx, input2) {
   const locator = locatorFrom(input2);
   if (typeof locator === "string") return { index: indexSummary(status), error: locator };
   const locatorWithContext = locator.file ? { ...locator, file: normalizeRelative(ctx, locator.file) } : locator;
+  const pkgOf = packageLookup(ctx.pipeline.store);
+  const entries = (symbols) => symbols.map((symbol2) => symbolEntry(symbol2, pkgOf(symbol2.file)));
   const { chosen, candidates } = pickSymbol(ctx, locatorWithContext);
   if (!chosen) {
-    return { index: indexSummary(status), error: "No declaration matches. Pass a broader `name`, or drop `container`/`file`.", candidates };
+    return { index: indexSummary(status), error: "No declaration matches. Pass a broader `name`, or drop `container`/`file`.", candidates: entries(candidates) };
   }
   const limit = clamp(input2.limit ?? 100, 1, 1e3);
   const found = referencesOf(ctx.pipeline.store, chosen, { limit });
@@ -43949,14 +44020,13 @@ async function findReferences(ctx, input2) {
   for (const reference of found.references) grouped.set(reference.file, (grouped.get(reference.file) ?? 0) + 1);
   return {
     index: indexSummary(status),
-    symbol: symbolHit(chosen),
-    otherDeclarations: candidates.filter((candidate) => candidate.id !== chosen.id).map((candidate) => symbolHit(candidate)),
+    symbol: symbolDetail(chosen, pkgOf(chosen.file)),
+    otherDeclarations: entries(candidates.filter((candidate) => candidate.id !== chosen.id)),
     references: found.references.map((reference) => ({
       file: reference.file,
       line: reference.line,
-      column: reference.column,
       kind: reference.kind,
-      receiver: reference.receiver,
+      ...reference.receiver ? { receiver: reference.receiver } : {},
       in: reference.container,
       confidence: reference.confidence
     })),
@@ -43971,16 +44041,17 @@ async function analyzeCalls(ctx, input2) {
   const locator = locatorFrom(input2);
   if (typeof locator === "string") return { index: indexSummary(status), error: locator };
   if (input2.file) locator.file = normalizeRelative(ctx, input2.file);
+  const pkgOf = packageLookup(ctx.pipeline.store);
   const { chosen, candidates } = pickSymbol(ctx, locator);
-  if (!chosen) return { index: indexSummary(status), error: "No callable declaration matches.", candidates };
+  if (!chosen) return { index: indexSummary(status), error: "No callable declaration matches.", candidates: candidates.map((symbol2) => symbolEntry(symbol2, pkgOf(symbol2.file))) };
   if (!["function", "method", "constructor"].includes(chosen.kind)) {
-    return { index: indexSummary(status), error: `analyze_calls needs a function, method or constructor, got ${chosen.kind} '${chosen.qualifiedName}'. Use find_references instead.`, candidates };
+    return { index: indexSummary(status), error: `analyze_calls needs a function, method or constructor, got ${chosen.kind} '${chosen.qualifiedName}'. Use find_references instead.`, candidates: candidates.map((symbol2) => symbolEntry(symbol2, pkgOf(symbol2.file))) };
   }
   const depth = clamp(input2.depth ?? 2, 1, 5);
   const tree = callTree(ctx.pipeline.store, chosen, input2.direction, { depth, maxNodes: clamp(input2.maxNodes ?? 200, 10, 1e3) });
   return {
     index: indexSummary(status),
-    root: symbolHit(chosen),
+    root: symbolDetail(chosen, pkgOf(chosen.file)),
     direction: input2.direction,
     depth,
     nodes: tree.nodes,
@@ -43989,7 +44060,10 @@ async function analyzeCalls(ctx, input2) {
   };
 }
 function render(node2) {
-  const rendered = { via: node2.via.map((edge) => ({ ...edge })), children: node2.children.map(render) };
+  const rendered = {
+    via: node2.via.map((edge) => edge.receiver ? { ...edge } : { file: edge.file, line: edge.line, kind: edge.kind })
+  };
+  if (node2.children.length > 0) rendered.children = node2.children.map(render);
   if (node2.symbol) {
     rendered.symbol = node2.symbol.qualifiedName;
     rendered.kind = node2.symbol.kind;
@@ -44013,8 +44087,21 @@ async function searchFile(ctx, input2) {
     pattern,
     total: matches.length,
     truncated: matches.length > limit,
-    files: matches.slice(0, limit)
+    folders: groupByFolder(matches.slice(0, limit)),
+    ...matches.length > limit ? { hint: `${limit} of ${matches.length} files shown; narrow with paths or a more specific pattern.` } : {}
   };
+}
+function groupByFolder(files) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const file2 of files) {
+    const slash = Math.max(file2.lastIndexOf("/"), file2.lastIndexOf("\\"));
+    const dir = slash < 0 ? "" : file2.slice(0, slash);
+    const name2 = slash < 0 ? file2 : file2.slice(slash + 1);
+    const list = groups.get(dir);
+    if (list) list.push(name2);
+    else groups.set(dir, [name2]);
+  }
+  return [...groups].map(([dir, names]) => ({ dir, files: names }));
 }
 function globToRegExp(glob) {
   let source = "^";
@@ -44055,7 +44142,7 @@ function clamp(value, min, max) {
 }
 
 // src/mcp/main.ts
-var VERSION = true ? "0.5.3" : "0.1.0-dev";
+var VERSION = true ? "0.5.4" : "0.1.0-dev";
 async function main() {
   const args2 = process.argv.slice(2);
   if (args2[0] === "hook") {
@@ -44104,7 +44191,6 @@ async function serve() {
       return { isError: true, content: [{ type: "text", text: describe7(error62) }] };
     }
   };
-  const indexNote = ' Answers carry an `index` block: while `index.partial` is true some files are still being indexed, so retry or widen the search if a result seems missing. When indexing is disabled for this workspace the result has state "disabled"; fall back to normal search tools.';
   const locator = {
     name: external_exports.string().min(1).optional().describe("Declaration name, case-insensitive. Omit only when file + line are given."),
     container: external_exports.string().optional().describe("Disambiguates same-named declarations: the enclosing type or namespace, e.g. `FileBasedIndexImpl` or `com.intellij.util.indexing.FileBasedIndexImpl`."),
@@ -44116,13 +44202,13 @@ async function serve() {
     "search_symbol",
     {
       title: "Search Symbol Definitions",
-      description: "Find declarations by name across the workspace (classes, functions, methods, fields, types) with file:line and signature. Prefer this over grep or Explore sweeps whenever a symbol name or fragment is known and the question is where it is declared, what overloads exist, or what a name refers to." + indexNote,
+      description: "Find declarations by name across the workspace (classes, functions, methods, fields, types) with file:line and signature. Use before grep or Explore when a name or fragment is known: where it is declared, which overloads exist, what a name refers to. Hits are ranked by relevance; their `container` comes without the package prefix and is accepted as-is by find_references / analyze_calls.",
       inputSchema: {
         query: external_exports.string().min(1).describe("Symbol name or fragment."),
         mode: external_exports.enum(["auto", "exact", "prefix", "contains"]).optional().describe("auto: exact, then prefix, then substring until enough matches."),
         kind: locator.kind,
         paths: external_exports.array(external_exports.string()).optional().describe("Only these project-relative directories/files."),
-        limit: external_exports.number().int().positive().optional().describe("Max results, default 50.")
+        limit: external_exports.number().int().positive().optional().describe("Max hits, default 30, ranked by relevance; raise only if `truncated` hides what you need.")
       }
     },
     (input2) => guard((pipeline) => searchSymbol({ pipeline, projectRoot: root }, input2))
@@ -44131,12 +44217,12 @@ async function serve() {
     "search_docs",
     {
       title: "Search Documentation",
-      description: "Keyword search across indexed documentation files (Markdown .md/.markdown/.mdx and plain text .txt) in the workspace, returning matching sections with heading breadcrumbs, line numbers and snippets. Prefer this over grep whenever the question is about requirements, design docs, PRDs, READMEs or other documentation. Whitespace-separated terms are AND-ed within a section by default; quote a phrase to match it verbatim. When no section contains all terms, mode 'auto' (the default) relaxes to sections matching any term, ranked by matched term count and annotated with `matchedTerms`." + indexNote,
+      description: "Keyword search over indexed documentation (Markdown .md/.markdown/.mdx, plain text .txt): matching sections with heading path, line range and up to three matching lines each. Use before grep for requirements, design docs, PRDs, READMEs. Terms are AND-ed within a section; quote a phrase to match it verbatim. Results are capped in size: narrow with `paths` or fewer terms.",
       inputSchema: {
         query: external_exports.string().min(1).describe("Keywords to search; multiple terms are AND-ed within a section (see mode for partial fallback)."),
         paths: external_exports.array(external_exports.string()).optional().describe("Only these project-relative directories/files."),
-        limit: external_exports.number().int().positive().optional().describe("Max matching sections, default 20."),
-        mode: external_exports.enum(["auto", "all", "any"]).optional().describe("auto (default): all terms, falling back to any term when nothing matches all; all: require every term; any: allow partial matches ranked by matched term count.")
+        limit: external_exports.number().int().positive().optional().describe("Max sections, default 15."),
+        mode: external_exports.enum(["auto", "all", "any"]).optional().describe("auto (default): all terms, falling back to any term when nothing matches all; all: every term only, plus `partialMatches` when nothing matches; any: partial matches ranked by matched term count.")
       }
     },
     (input2) => guard((pipeline) => searchDocs({ pipeline, projectRoot: root }, input2))
@@ -44145,7 +44231,7 @@ async function serve() {
     "get_file_structure",
     {
       title: "File Outline",
-      description: "Outline of one source file: every declaration with line ranges, nested by its container, plus signatures and doc lines. For documentation files (.md/.markdown/.mdx/.txt) returns the nested heading outline instead (plain text has no headings). Use it instead of reading a long file just to learn what it declares." + indexNote,
+      description: "Outline of one file: every declaration with line range, nested by container, with signature and doc line; for documentation files (.md/.txt) the nested heading outline. Use instead of reading a long file just to learn what it declares, then Read only the line ranges you need.",
       inputSchema: { file: external_exports.string().min(1).describe("Project-relative file path.") }
     },
     (input2) => guard((pipeline) => getFileStructure({ pipeline, projectRoot: root }, input2))
@@ -44154,7 +44240,7 @@ async function serve() {
     "get_symbol_at",
     {
       title: "Symbol At Position",
-      description: "What sits at a source position: the enclosing declaration, and when the position is on a name or call, the declaration(s) it resolves to with a confidence level. This is go-to-definition." + indexNote,
+      description: "Go-to-definition: the declaration enclosing a source position and, when the position is on a name or call, the declaration(s) it resolves to with a confidence level.",
       inputSchema: {
         file: external_exports.string().min(1).describe("Project-relative file path."),
         line: external_exports.number().int().positive().describe("1-based line."),
@@ -44167,7 +44253,7 @@ async function serve() {
     "find_references",
     {
       title: "Find References",
-      description: "Places that use a declaration: call sites, constructor uses, inheritance, annotations and value uses, resolved with import and package awareness rather than string matching. Use for 'where is X used', 'who extends/implements X', 'who constructs X' before any text search. Several declarations may share a name: pass `container`, or `file` + `line`, to pick one." + indexNote,
+      description: "Usages of a declaration: call sites, constructor uses, inheritance, annotations and value uses, resolved with import and package awareness rather than text matching. Use for 'where is X used', 'who extends/implements/constructs X' before any text search. Several declarations may share a name: pass `container`, or `file` + `line`, to pick one.",
       inputSchema: {
         ...locator,
         limit: external_exports.number().int().positive().optional().describe("Max reference entries, default 100. `filesList` always lists every file.")
@@ -44179,7 +44265,7 @@ async function serve() {
     "analyze_calls",
     {
       title: "Call Hierarchy",
-      description: "Call hierarchy of a function or method: incoming = who calls it, outgoing = what it calls, expanded `depth` levels with call-site file:line. Prefer this over text search for call-chain and impact questions: it uses resolved call sites, not string matches, so same-named unrelated functions are not mixed in." + indexNote,
+      description: "Call hierarchy of a function or method: incoming = who calls it, outgoing = what it calls, expanded `depth` levels with call-site file:line. Use for call-chain and impact questions: resolved call sites, so same-named unrelated functions are not mixed in.",
       inputSchema: {
         ...locator,
         direction: external_exports.enum(["incoming", "outgoing"]).describe("incoming: callers. outgoing: callees."),
@@ -44193,11 +44279,11 @@ async function serve() {
     "search_file",
     {
       title: "Search Files",
-      description: "Find files by glob over the workspace's git-aware file listing (.gitignore respected). Patterns without '/' match at any depth (`Foo*.ts`, `*Index*.java`)." + indexNote,
+      description: "Find files by glob over the workspace's git-aware file listing (.gitignore respected; case-insensitive on Windows). Patterns without '/' match at any depth (`Foo*.ts`, `*Index*.java`). Results are grouped by folder: the full path is `dir` + '/' + file name.",
       inputSchema: {
         pattern: external_exports.string().min(1).describe("Glob: `**`, `*`, `?`, `[...]`, `{a,b}`."),
         paths: external_exports.array(external_exports.string()).optional().describe("Only these project-relative directories."),
-        limit: external_exports.number().int().positive().optional().describe("Max results, default 100.")
+        limit: external_exports.number().int().positive().optional().describe("Max files, default 100.")
       }
     },
     (input2) => guard((pipeline) => searchFile({ pipeline, projectRoot: root }, input2))
@@ -44206,7 +44292,7 @@ async function serve() {
     "index_status",
     {
       title: "Index Status",
-      description: 'State of the workspace code and documentation index: files discovered/indexed/pending, symbol/reference/document-section counts and background progress. Indexing starts automatically with the session when enabled; other code-index tools answer with partial results until filesPending is 0. Returns state "disabled" when the user turned the index off for this workspace.',
+      description: 'State of the workspace code and documentation index: files discovered/indexed/pending, symbol/reference/document-section counts and background progress. Every code-index result carries an `index` block: while `index.partial` is true some files are still being indexed, so retry or widen the search if a result seems missing. Indexing starts automatically with the session when enabled. Returns state "disabled" when the user turned the index off for this workspace; then fall back to normal search tools.',
       inputSchema: {}
     },
     () => guard((pipeline) => indexStatus({ pipeline, projectRoot: root }))

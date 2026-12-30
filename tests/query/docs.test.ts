@@ -36,25 +36,23 @@ describe("documentation query helpers", () => {
     ];
     const found = findDocMatches(rows, ["需求总览", "提醒"], 10);
     expect(found.total).toBe(1);
-    expect(found.matches[0]).toMatchObject({ heading: "动态页签", headingPath: "需求总览 > 动态页签", line: 5 });
-    expect(found.matches[0]!.lines).toEqual([
-      { line: 5, text: "需求总览 > 动态页签" },
-      { line: 7, text: "动态页签展示最新动态和提醒。" },
-    ]);
+    expect(found.matches[0]).toMatchObject({ headingPath: "需求总览 > 动态页签", line: 5 });
+    // Excerpts are `line: text` strings: the matched breadcrumb, then matching body lines.
+    expect(found.matches[0]!.lines).toEqual(["5: 需求总览 > 动态页签", "7: 动态页签展示最新动态和提醒。"]);
 
     const limited = findDocMatches(rows, ["动态"], 1);
     expect(limited.total).toBe(2);
     expect(limited.matches).toHaveLength(1);
-    expect(limited.matches[0]!.heading).toBe("动态页签");
+    expect(limited.matches[0]!.headingPath).toBe("需求总览 > 动态页签");
   });
 
   it("clips long lines around the first match", () => {
     const long = `${"前".repeat(220)}关键词${"后".repeat(200)}`;
     const found = findDocMatches([row({ content: long, contentStartLine: 1 })], ["关键词"], 5);
-    const text = found.matches[0]!.lines[0]!.text;
+    const text = found.matches[0]!.lines[0]!;
     expect(text).toContain("关键词");
-    expect(text.length).toBeLessThanOrEqual(202);
-    expect(text.startsWith("…")).toBe(true);
+    expect(text.length).toBeLessThanOrEqual(168);
+    expect(text.startsWith("1: …")).toBe(true);
     expect(text.endsWith("…")).toBe(true);
   });
 

@@ -146,10 +146,10 @@ try {
   check(status.docSections >= 3, `index_status docs -> ${status.docSections} doc sections`);
 
   const search = text(await request("tools/call", { name: "search_symbol", arguments: { query: "beta" } }));
-  check(search.symbols.length === 1 && search.symbols[0].file === "src/util.ts", `search_symbol beta -> ${search.symbols[0]?.qualifiedName} @ ${search.symbols[0]?.file}:${search.symbols[0]?.line}`);
+  check(search.symbols.length === 1 && search.symbols[0].file === "src/util.ts", `search_symbol beta -> ${search.symbols[0]?.name} @ ${search.symbols[0]?.file}:${search.symbols[0]?.line}`);
 
   const outline = text(await request("tools/call", { name: "get_file_structure", arguments: { file: "src/store.ts" } }));
-  check(outline.outline.length === 2 && outline.outline[0].name === "Store" && outline.outline[0].doc === "Holds items.", `get_file_structure -> ${outline.outline.map((n) => `${n.kind} ${n.name}(${n.children.length})`).join(", ")}`);
+  check(outline.outline.length === 2 && outline.outline[0].name === "Store" && outline.outline[0].doc === "Holds items.", `get_file_structure -> ${outline.outline.map((n) => `${n.kind} ${n.name}(${n.children?.length ?? 0})`).join(", ")}`);
 
   const storeLine = (await readFile(join(project, "src", "store.ts"), "utf8")).split(/\r?\n/)[4];
   const betaColumn = storeLine.indexOf("beta") + 1;
@@ -160,7 +160,7 @@ try {
   check(refs.references.length === 1 && refs.references[0].file === "src/store.ts", `find_references beta -> ${refs.references.length} refs in ${refs.files} file(s)`);
 
   const incoming = text(await request("tools/call", { name: "analyze_calls", arguments: { name: "alpha", direction: "incoming" } }));
-  check(incoming.tree.children.length === 1 && incoming.tree.children[0].fileLevel === "src/main.ts", `analyze_calls incoming alpha -> ${incoming.tree.children.map((c) => c.symbol?.qualifiedName ?? `file-level:${c.fileLevel}`).join(", ")}`);
+  check(incoming.tree.children.length === 1 && incoming.tree.children[0].fileLevel === "src/main.ts", `analyze_calls incoming alpha -> ${incoming.tree.children.map((c) => c.symbol ?? `file-level:${c.fileLevel}`).join(", ")}`);
 
   const outgoing = text(await request("tools/call", { name: "analyze_calls", arguments: { name: "add", container: "Store", direction: "outgoing" } }));
   check(outgoing.tree.children.map((c) => c.symbol).join(",") === "beta" && outgoing.tree.children[0].via[0].line === 5, `analyze_calls outgoing Store.add -> ${outgoing.tree.children.map((c) => `${c.symbol}@${c.via[0]?.file}:${c.via[0]?.line}`).join(", ")}`);
@@ -169,17 +169,18 @@ try {
   check(javaRefs.references.length === 1 && javaRefs.references[0].file === "app/Sample.java", `find_references Service.helper -> ${javaRefs.references.length} ref`);
 
   const files = text(await request("tools/call", { name: "search_file", arguments: { pattern: "*.ts" } }));
-  check(JSON.stringify(files.files) === JSON.stringify(["src/main.ts", "src/store.ts", "src/util.ts"]), `search_file *.ts -> ${files.files.join(", ")}`);
+  const filePaths = files.folders.flatMap((folder) => folder.files.map((name) => (folder.dir ? `${folder.dir}/${name}` : name)));
+  check(JSON.stringify(filePaths) === JSON.stringify(["src/main.ts", "src/store.ts", "src/util.ts"]), `search_file *.ts -> ${filePaths.join(", ")}`);
 
   const docs = text(await request("tools/call", { name: "search_docs", arguments: { query: "动态 提醒" } }));
   check(
-    docs.matches.length === 1 && docs.matches[0].file === "docs/readme.md" && docs.matches[0].heading === "Dynamic tabs" && docs.matches[0].headingPath === "Docs > Dynamic tabs",
-    `search_docs 动态 提醒 -> ${docs.matches.map((m) => `${m.heading}@${m.file}:${m.line}`).join(", ")}`,
+    docs.matches.length === 1 && docs.matches[0].file === "docs/readme.md" && docs.matches[0].headingPath === "Docs > Dynamic tabs",
+    `search_docs 动态 提醒 -> ${docs.matches.map((m) => `${m.headingPath}@${m.file}:${m.line}`).join(", ")}`,
   );
   const docOutline = text(await request("tools/call", { name: "get_file_structure", arguments: { file: "docs/readme.md" } }));
   check(
     docOutline.kind === "document" && docOutline.outline.length === 1 && docOutline.outline[0].children.length === 2,
-    `get_file_structure docs/readme.md -> ${docOutline.outline.map((n) => `${n.name}(${n.children.length})`).join(", ")}`,
+    `get_file_structure docs/readme.md -> ${docOutline.outline.map((n) => `${n.name}(${n.children?.length ?? 0})`).join(", ")}`,
   );
 
   // Restart on the same data dir: the stored index must be reused without re-indexing.
@@ -204,7 +205,7 @@ try {
   await call(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "0" } });
   second.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} })}\n`);
   const again = JSON.parse((await call(2, "tools/call", { name: "search_symbol", arguments: { query: "Service" } })).content[0].text);
-  check(again.symbols[0]?.qualifiedName === "app.Service", `restart reuses index -> ${again.symbols[0]?.qualifiedName}`);
+  check(again.symbols[0]?.name === "Service" && again.symbols[0]?.qualifiedName === undefined, `restart reuses index -> ${again.symbols[0]?.name} @ ${again.symbols[0]?.file}:${again.symbols[0]?.line}`);
   secondReader.close();
   second.kill();
 
@@ -348,7 +349,13 @@ try {
       })}\n`,
     );
   });
-  check(explorePreOut.trim() === "", "hook pre-tool leaves Explore dispatch prompts untouched");
+  const explorePre = JSON.parse(explorePreOut);
+  check(
+    explorePre.hookSpecificOutput?.hookEventName === "PreToolUse" &&
+      /code-index explore guidance/.test(explorePre.hookSpecificOutput?.updatedInput?.prompt || "") &&
+      !explorePre.hookSpecificOutput?.additionalContext,
+    "hook pre-tool appends reading guidance to Explore dispatches",
+  );
 
   const postOut = await new Promise((done) => {
     const p = spawn(process.execPath, [serverPath, "hook", "post-tool"], { env: hookEnv, stdio: ["pipe", "pipe", "pipe"] });

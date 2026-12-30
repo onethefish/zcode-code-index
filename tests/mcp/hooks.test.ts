@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setProjectEnabledByKey } from "../../src/config/project-settings.js";
-import { runHook, SUBAGENT_GUIDANCE_MARKER } from "../../src/mcp/hooks.js";
+import { EXPLORE_GUIDANCE_MARKER, runHook, SUBAGENT_GUIDANCE_MARKER } from "../../src/mcp/hooks.js";
 import { clearZcodeProjectsCache } from "../../src/projects/zcode-projects.js";
 import { normalizeRoot, projectKey } from "../../src/util/paths.js";
 
@@ -147,7 +147,7 @@ describe("PreToolUse / PostToolUse hooks", () => {
     expect(hookSpecific(post)).toBeUndefined();
   });
 
-  it("leaves Explore dispatch prompts untouched", async () => {
+  it("appends reading guidance, never tool guidance, to Explore dispatch prompts", async () => {
     const session = "sess-explore-guidance";
     const first = await hook("pre-tool", {
       session_id: session,
@@ -155,8 +155,25 @@ describe("PreToolUse / PostToolUse hooks", () => {
       tool_use_id: "e1",
       tool_input: { description: "explore", prompt: "Find alpha.", subagent_type: "Explore" },
     });
-    // First Explore dispatch: neither guidance injection nor a broad-search reminder.
-    expect(hookSpecific(first)).toBeUndefined();
+    // First Explore dispatch: reading guidance only, no broad-search reminder.
+    const firstSpecific = hookSpecific(first);
+    expect(firstSpecific?.additionalContext).toBeUndefined();
+    const prompt = (firstSpecific?.updatedInput as { prompt: string } | undefined)?.prompt as string;
+    expect(prompt).toMatch(/^Find alpha\./);
+    expect(prompt).toContain(EXPLORE_GUIDANCE_MARKER);
+    expect(prompt).toContain("Read only the line ranges");
+    // Explore has no code-index tools, so it must not be told to use them.
+    expect(prompt).not.toContain(SUBAGENT_GUIDANCE_MARKER);
+    expect(prompt).not.toContain("search_symbol");
+
+    // A prompt that already carries the marker is left alone.
+    const marked = await hook("pre-tool", {
+      session_id: "sess-explore-marked",
+      tool_name: "Agent",
+      tool_use_id: "m1",
+      tool_input: { description: "again", prompt, subagent_type: "Explore" },
+    });
+    expect(hookSpecific(marked)).toBeUndefined();
 
     // Lowercase subtype is treated the same; the second dispatch still gets the broad reminder.
     const second = await hook("pre-tool", {
@@ -166,7 +183,7 @@ describe("PreToolUse / PostToolUse hooks", () => {
       tool_input: { description: "explore again", prompt: "Find beta.", subagent_type: "explore" },
     });
     const secondSpecific = hookSpecific(second);
-    expect(secondSpecific?.updatedInput).toBeUndefined();
+    expect((secondSpecific?.updatedInput as { prompt: string } | undefined)?.prompt).toContain(EXPLORE_GUIDANCE_MARKER);
     expect(secondSpecific?.additionalContext).toMatch(/broad Explore dispatch/);
   });
 
@@ -178,7 +195,9 @@ describe("PreToolUse / PostToolUse hooks", () => {
       tool_use_id: "e1",
       tool_input: { description: "explore", prompt: "Find alpha.", subagent_type: "Explore" },
     });
-    expect(hookSpecific(first)).toBeUndefined();
+    // First dispatch: reading guidance, no reminder yet.
+    expect(hookSpecific(first)?.additionalContext).toBeUndefined();
+    expect((hookSpecific(first)?.updatedInput as { prompt: string } | undefined)?.prompt).toContain(EXPLORE_GUIDANCE_MARKER);
 
     const second = await hook("pre-tool", {
       session_id: session,
@@ -219,7 +238,9 @@ describe("PreToolUse / PostToolUse hooks", () => {
         tool_use_id: id,
         tool_input: { description: "explore", prompt: "Find alpha.", subagent_type: "Explore" },
       });
-      expect(hookSpecific(output)).toBeUndefined();
+      // No reminder on the recommended flow; every dispatch still carries the reading guidance.
+      expect(hookSpecific(output)?.additionalContext).toBeUndefined();
+      expect((hookSpecific(output)?.updatedInput as { prompt: string } | undefined)?.prompt).toContain(EXPLORE_GUIDANCE_MARKER);
     }
 
     // Broad Grep/Glob reminders after index use must not claim the index was never used.

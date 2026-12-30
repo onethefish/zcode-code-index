@@ -81,27 +81,29 @@ describe("multi-root IndexPipeline and tools", () => {
   });
 
   it("filters file and symbol searches across source folders", async () => {
-    const all = (await searchFile(ctx, { pattern: "*.ts" })) as { files: string[] };
-    expect(all.files).toEqual(
+    const paths = (result: { folders: Array<{ dir: string; files: string[] }> }) =>
+      result.folders.flatMap((folder) => folder.files.map((name) => (folder.dir ? `${folder.dir}/${name}` : name)));
+    const all = (await searchFile(ctx, { pattern: "*.ts" })) as { folders: Array<{ dir: string; files: string[] }> };
+    expect(paths(all)).toEqual(
       [toPosix(join(rootA, "src/a.ts")), toPosix(join(rootB, "lib/helper.ts")), toPosix(join(rootB, "src/b.ts"))].sort(),
     );
-    const relativeFilter = (await searchFile(ctx, { pattern: "*.ts", paths: ["src"] })) as { files: string[] };
-    expect(relativeFilter.files).toEqual([toPosix(join(rootA, "src/a.ts")), toPosix(join(rootB, "src/b.ts"))].sort());
-    const labelFilter = (await searchFile(ctx, { pattern: "*.ts", paths: [`${basename(rootB)}/lib`] })) as { files: string[] };
-    expect(labelFilter.files).toEqual([toPosix(join(rootB, "lib/helper.ts"))]);
+    const relativeFilter = (await searchFile(ctx, { pattern: "*.ts", paths: ["src"] })) as { folders: Array<{ dir: string; files: string[] }> };
+    expect(paths(relativeFilter)).toEqual([toPosix(join(rootA, "src/a.ts")), toPosix(join(rootB, "src/b.ts"))].sort());
+    const labelFilter = (await searchFile(ctx, { pattern: "*.ts", paths: [`${basename(rootB)}/lib`] })) as { folders: Array<{ dir: string; files: string[] }> };
+    expect(paths(labelFilter)).toEqual([toPosix(join(rootB, "lib/helper.ts"))]);
 
     const symbols = (await searchSymbol(ctx, { query: "helper", mode: "contains", paths: ["lib"] })) as {
-      symbols: Array<{ qualifiedName: string; file: string }>;
+      symbols: Array<{ name: string; file: string }>;
     };
-    expect(symbols.symbols.map((symbol) => symbol.qualifiedName)).toEqual(["extraHelper"]);
+    expect(symbols.symbols.map((symbol) => `${symbol.name}@${symbol.file}`)).toEqual([`extraHelper@${toPosix(join(rootB, "lib/helper.ts"))}`]);
   });
 
   it("searches documentation across source folders and filters by root label", async () => {
     await write(rootA, "docs/guide.md", "# A指南\n\n共享关键词 alpha 说明\n");
     await write(rootB, "docs/guide.md", "# B指南\n\n共享关键词 beta 说明\n");
-    const all = (await searchDocs(ctx, { query: "共享关键词" })) as { total: number; matches: Array<{ file: string; heading: string }> };
+    const all = (await searchDocs(ctx, { query: "共享关键词" })) as { total: number; matches: Array<{ file: string; headingPath: string }> };
     expect(all.total).toBe(2);
-    expect(all.matches.map((match) => `${match.file}|${match.heading}`).sort()).toEqual(
+    expect(all.matches.map((match) => `${match.file}|${match.headingPath}`).sort()).toEqual(
       [`${toPosix(join(rootA, "docs/guide.md"))}|A指南`, `${toPosix(join(rootB, "docs/guide.md"))}|B指南`].sort(),
     );
     const onlyB = (await searchDocs(ctx, { query: "共享关键词", paths: [`${basename(rootB)}/docs`] })) as { matches: Array<{ file: string }> };
