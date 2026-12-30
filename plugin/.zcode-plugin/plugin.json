@@ -1,6 +1,6 @@
 {
   "name": "zcode-code-index",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Workspace code and documentation index for ZCode agents: symbol search, file outline, go-to-definition, reference lookup and call hierarchy over an incremental tree-sitter index, plus sectioned Markdown/plain-text document indexing with keyword search. Persisted per ZCode project (all of its source folders). Includes an Index Manager panel to enable/disable indexing per project and update or delete each project's index. Use it instead of text search and broad Explore sweeps for 'where is X defined', 'who calls X', 'what does this file declare' and keyword searches in requirements, design docs, PRDs or READMEs.",
   "description_i18n": {
     "en": "Workspace code and documentation index for ZCode agents: symbol search, file outline, go-to-definition, reference lookup and call hierarchy over an incremental tree-sitter index, plus sectioned Markdown/plain-text document indexing with keyword search. Persisted per ZCode project (all of its source folders). Includes an Index Manager panel to enable/disable indexing per project and update or delete each project's index. Use it instead of text search and broad Explore sweeps for 'where is X defined', 'who calls X', 'what does this file declare' and keyword searches in requirements, design docs, PRDs or READMEs.",

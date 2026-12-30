@@ -398,7 +398,7 @@ try {
   const viewDefs = new Map();
   const commandHandlers = new Map();
   const fakeCtx = {
-    extension: { id: "zcode-code-index@smoke", version: "0.4.1", path: pluginDir, dataPath: dataDir },
+    extension: { id: "zcode-code-index@smoke", version: "0.5.0", path: pluginDir, dataPath: dataDir },
     log: { info() {}, warn() {}, error() {} },
     commands: { register(id, handler) { commandHandlers.set(id, handler); return { dispose() {} }; } },
     views: {
