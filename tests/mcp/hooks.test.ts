@@ -4,7 +4,12 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setProjectEnabledByKey } from "../../src/config/project-settings.js";
-import { runHook, SUBAGENT_GUIDANCE_MARKER } from "../../src/mcp/hooks.js";
+import {
+  EXPLORE_SUBAGENT_GUIDANCE_MARKER,
+  runHook,
+  SUBAGENT_GUIDANCE_MARKER,
+  SUBAGENT_INDEX_GUIDANCE,
+} from "../../src/mcp/hooks.js";
 import { clearZcodeProjectsCache } from "../../src/projects/zcode-projects.js";
 import { normalizeRoot, projectKey } from "../../src/util/paths.js";
 
@@ -23,7 +28,7 @@ describe("PreToolUse / PostToolUse hooks", () => {
   let project: string;
   let dataDir: string;
 
-  async function hook(kind: "pre-tool" | "post-tool", payload: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
+  async function hook(kind: "pre-tool" | "post-tool" | "session-start" | "prompt", payload: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
     const input = Readable.from([JSON.stringify({ cwd: project, ...payload })]);
     let output = "";
     const stdout = {
@@ -147,6 +152,50 @@ describe("PreToolUse / PostToolUse hooks", () => {
     expect(hookSpecific(post)).toBeUndefined();
   });
 
+  it("gives Explore dispatches a dedicated note instead of the index-tool guidance", async () => {
+    const session = "sess-explore-guidance";
+    const first = await hook("pre-tool", {
+      session_id: session,
+      tool_name: "Agent",
+      tool_use_id: "e1",
+      tool_input: { description: "explore", prompt: "Find alpha.", subagent_type: "Explore" },
+    });
+    const firstSpecific = hookSpecific(first);
+    const updated = firstSpecific?.updatedInput as Record<string, unknown>;
+    expect(updated.prompt).toMatch(/^Find alpha\./);
+    expect(updated.prompt).toContain(EXPLORE_SUBAGENT_GUIDANCE_MARKER);
+    expect(updated.prompt).toContain("no code-index MCP tools");
+    expect(updated.prompt).not.toContain(SUBAGENT_GUIDANCE_MARKER);
+    expect(updated.prompt).not.toContain("search_symbol");
+    expect(firstSpecific?.additionalContext).toBeUndefined();
+
+    // Already-noted Explore prompts are left alone (case-insensitive subtype).
+    const again = await hook("pre-tool", {
+      session_id: session,
+      tool_name: "Agent",
+      tool_use_id: "e1b",
+      tool_input: { description: "explore", prompt: updated.prompt, subagent_type: "explore" },
+    });
+    expect(hookSpecific(again)?.updatedInput).toBeUndefined();
+
+    // A generic guidance block appended by the caller is replaced for Explore.
+    const withGeneric = await hook("pre-tool", {
+      session_id: session,
+      tool_name: "Agent",
+      tool_use_id: "e1c",
+      tool_input: {
+        description: "explore prefixed",
+        prompt: `Find beta.\n\n${SUBAGENT_INDEX_GUIDANCE}`,
+        subagent_type: "Explore",
+      },
+    });
+    const replaced = (hookSpecific(withGeneric)?.updatedInput as Record<string, unknown>).prompt as string;
+    expect(replaced).toMatch(/^Find beta\./);
+    expect(replaced).toContain(EXPLORE_SUBAGENT_GUIDANCE_MARKER);
+    expect(replaced).not.toContain(SUBAGENT_GUIDANCE_MARKER);
+    expect(replaced).not.toContain("search_symbol");
+  });
+
   it("covers Explore subagent dispatches and stays silent while the project is disabled", async () => {
     const session = "sess-explore";
     const first = await hook("pre-tool", {
@@ -156,7 +205,7 @@ describe("PreToolUse / PostToolUse hooks", () => {
       tool_input: { description: "explore", prompt: "Find alpha.", subagent_type: "Explore" },
     });
     const firstSpecific = hookSpecific(first);
-    expect((firstSpecific?.updatedInput as Record<string, unknown> | undefined)?.prompt).toContain(SUBAGENT_GUIDANCE_MARKER);
+    expect((firstSpecific?.updatedInput as Record<string, unknown> | undefined)?.prompt).toContain(EXPLORE_SUBAGENT_GUIDANCE_MARKER);
     expect(firstSpecific?.additionalContext).toBeUndefined();
 
     const second = await hook("pre-tool", {
@@ -165,7 +214,9 @@ describe("PreToolUse / PostToolUse hooks", () => {
       tool_use_id: "e2",
       tool_input: { description: "explore more", prompt: "Find beta.", subagent_type: "Explore" },
     });
-    expect(hookSpecific(second)?.additionalContext).toMatch(/broad Explore dispatch/);
+    const reminded = hookSpecific(second)?.additionalContext as string | undefined;
+    expect(reminded).toMatch(/broad Explore dispatch/);
+    expect(reminded).toContain("Explore child sessions cannot call code-index tools");
 
     setProjectEnabledByKey(dataDir, projectKey(project), false);
     const disabledAgent = await hook("pre-tool", {
@@ -177,5 +228,43 @@ describe("PreToolUse / PostToolUse hooks", () => {
     expect(hookSpecific(disabledAgent)).toBeUndefined();
     const disabledGrep = await hook("pre-tool", { session_id: "sess-disabled", tool_name: "Grep", tool_use_id: "g1", tool_input: { pattern: "alpha" } });
     expect(hookSpecific(disabledGrep)).toBeUndefined();
+  });
+
+  it("does not remind on Explore dispatches after the session has used the index", async () => {
+    const session = "sess-explore-after-index";
+    const indexCall = await hook("pre-tool", {
+      session_id: session,
+      tool_name: "mcp__code-index__search_symbol",
+      tool_use_id: "i1",
+      tool_input: { query: "alpha" },
+    });
+    expect(hookSpecific(indexCall)).toBeUndefined();
+
+    for (const id of ["e1", "e2", "e3"]) {
+      const output = await hook("pre-tool", {
+        session_id: session,
+        tool_name: "Agent",
+        tool_use_id: id,
+        tool_input: { description: "explore", prompt: "Find alpha.", subagent_type: "Explore" },
+      });
+      const specific = hookSpecific(output);
+      expect(specific?.additionalContext).toBeUndefined();
+      expect((specific?.updatedInput as Record<string, unknown>).subagent_type).toBe("Explore");
+    }
+
+    // Broad Grep/Glob reminders after index use must not claim the index was never used.
+    await hook("pre-tool", { session_id: session, tool_name: "Grep", tool_use_id: "g1", tool_input: { pattern: "alpha" } });
+    const reminded = await hook("pre-tool", { session_id: session, tool_name: "Grep", tool_use_id: "g2", tool_input: { pattern: "alpha" } });
+    const text = hookSpecific(reminded)?.additionalContext as string | undefined;
+    expect(text).toMatch(/broad Grep search/);
+    expect(text).toContain("since your last index query");
+    expect(text).not.toContain("without using the workspace index in this session");
+  });
+
+  it("points the main session at the index before dispatch and mentions the Explore limitation", async () => {
+    const output = await hook("session-start", { cwd: project });
+    const context = hookSpecific(output)?.additionalContext as string | undefined;
+    expect(context).toContain("Explore child sessions cannot call code-index tools");
+    expect(context).toContain("pass concrete paths and line ranges");
   });
 });

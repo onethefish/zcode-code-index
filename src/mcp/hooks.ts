@@ -28,7 +28,8 @@ const DOC_PROMPT_TRIGGERS =
 
 const TOOL_POINTER =
   "Use the code-index tools before grep or broad Explore sweeps: search_symbol, get_file_structure, get_symbol_at, find_references, analyze_calls and search_file for code symbols, outlines, calls and files, " +
-  "and search_docs for keyword search across indexed documentation (Markdown/plain text: PRDs, design docs, READMEs, specs). Verify with Read before citing.";
+  "and search_docs for keyword search across indexed documentation (Markdown/plain text: PRDs, design docs, READMEs, specs). Verify with Read before citing. " +
+  "Before dispatching an Explore subagent, locate the relevant files with the index and pass concrete paths and line ranges in the prompt; Explore child sessions cannot call code-index tools.";
 
 const INDEX_TOOL_NAMES = new Set([
   "search_symbol",
@@ -64,6 +65,14 @@ export const SUBAGENT_INDEX_GUIDANCE = [
   "- search_file: git-aware filename search",
   "- index_status: check progress; every result has an `index` block (partial/stale)",
   'Fall back to grep/Read only when the index cannot answer (locals, string literals, unsupported files) or a tool returns state "disabled". Verify key conclusions with Read.',
+].join("\n");
+
+export const EXPLORE_SUBAGENT_GUIDANCE_MARKER = "[code-index subagent guidance: Explore]";
+export const EXPLORE_INDEX_GUIDANCE = [
+  EXPLORE_SUBAGENT_GUIDANCE_MARKER,
+  "This Explore child session has no code-index MCP tools: do not call ToolSearch/LocalToolSearch or DeferredToolCall to look for them, and ignore any earlier code-index subagent guidance.",
+  "The parent session uses the code index to narrow the scope: read and verify the files and line ranges given in this task with Read (plus Glob/Grep/Bash where available).",
+  "If no concrete files were provided, use your normal search tools (Glob/Grep/Read, Bash grep/find).",
 ].join("\n");
 
 interface ToolWatchState {
@@ -159,14 +168,20 @@ function toolHookOutput(
       return undefined;
     }
 
-    // Fixed index-tool guidance is appended to every subagent dispatch prompt (the hook
-    // runs for the main session and, where the host applies hooks to child sessions, for
-    // subagent tool calls too, so the guidance stays effective either way).
+    // Fixed index-tool guidance is appended to subagent dispatch prompts. Explore child
+    // sessions have no code-index MCP tools, so they get a dedicated note instead of the
+    // tool-usage guidance (the hook runs for the main session and, where the host applies
+    // hooks to child sessions, for subagent tool calls too, so the guidance stays
+    // effective either way).
     const updatedInput = isAgentTool(toolName) ? withSubagentGuidance(toolInput) : undefined;
     const broad = detectBroadTool(toolName, toolInput, cwd);
     let reminder: string | undefined;
     if (broad) {
       reminder = updateWatchState(dataDir, sessionId, cwd, (state) => {
+        // Dispatching Explore after the session has used the index is the recommended flow:
+        // Explore cannot call code-index tools, and its child session reads what the parent
+        // located. Do not count/nag on that path.
+        if (broad.kind === "explore" && state.indexCalls > 0) return undefined;
         if (!toolUseId || state.lastBroadToolUseId !== toolUseId) {
           state.consecutiveSearchCalls += 1;
           state.lastBroadToolUseId = toolUseId || undefined;
@@ -175,7 +190,7 @@ function toolHookOutput(
         if (!state.reminderShown && state.consecutiveSearchCalls >= REMIND_AFTER_MISSES) {
           state.reminderShown = true;
           state.reminderAt = now;
-          return broadReminder(broad, "pre", false);
+          return broadReminder(broad, "pre", false, state.indexCalls);
         }
         return undefined;
       });
@@ -195,7 +210,7 @@ function toolHookOutput(
     if (!state.reminderShown && (state.consecutiveSearchCalls >= REMIND_AFTER_MISSES || largeResult)) {
       state.reminderShown = true;
       state.reminderAt = now;
-      return broadReminder(broad, "post", largeResult);
+      return broadReminder(broad, "post", largeResult, state.indexCalls);
     }
     return undefined;
   });
@@ -233,7 +248,7 @@ function promptContext(project: ResolvedProject, dataDir: string | undefined, sy
       : "The index for this workspace is still being built; query index_status first, then use search_docs once filesPending is low (call it now if you cannot wait: results are marked partial).";
     parts.push(`This question is about documentation content (requirements, design docs, PRDs, READMEs). ${how}`);
   }
-  return `[code-index] ${parts.join(" ")} Fall back to grep only when the index has no answer.`;
+  return `[code-index] ${parts.join(" ")} Fall back to grep only when the index has no answer. When delegating to Explore, locate the files with the index first and pass concrete paths/line ranges (Explore child sessions cannot call code-index tools).`;
 }
 
 function isIndexTool(toolName: string): boolean {
@@ -249,8 +264,21 @@ function withSubagentGuidance(toolInput: unknown): Record<string, unknown> | und
   const input = asRecord(toolInput);
   if (!input) return undefined;
   const prompt = typeof input.prompt === "string" ? input.prompt : "";
-  if (!prompt || prompt.includes(SUBAGENT_GUIDANCE_MARKER)) return undefined;
+  if (!prompt) return undefined;
+  if (isExploreSubagentInput(input)) {
+    if (prompt.includes(EXPLORE_SUBAGENT_GUIDANCE_MARKER)) return undefined;
+    // The parent agent (or an older hook) may have appended the generic index-tool
+    // guidance to an Explore prompt; replace it because Explore has no code-index tools.
+    const base = prompt.split(SUBAGENT_INDEX_GUIDANCE).join("").replace(/\s+$/, "");
+    return { ...input, prompt: base ? `${base}\n\n${EXPLORE_INDEX_GUIDANCE}` : EXPLORE_INDEX_GUIDANCE };
+  }
+  if (prompt.includes(SUBAGENT_GUIDANCE_MARKER)) return undefined;
   return { ...input, prompt: `${prompt.replace(/\s+$/, "")}\n\n${SUBAGENT_INDEX_GUIDANCE}` };
+}
+
+function isExploreSubagentInput(input: Record<string, unknown>): boolean {
+  const subtype = typeof input.subagent_type === "string" ? input.subagent_type.trim().toLowerCase() : "";
+  return subtype === "explore";
 }
 
 function detectBroadTool(toolName: string, toolInput: unknown, cwd: string): BroadTool | undefined {
@@ -314,14 +342,22 @@ function findResponseRecord(value: unknown): Record<string, unknown> | undefined
   return undefined;
 }
 
-function broadReminder(broad: BroadTool, phase: "pre" | "post", largeResult: boolean): string {
+function broadReminder(broad: BroadTool, phase: "pre" | "post", largeResult: boolean, indexCalls: number): string {
   const what = broad.kind === "explore" ? "Explore dispatch" : `${broad.label} search`;
+  const withoutIndex =
+    indexCalls === 0
+      ? "without using the workspace index in this session"
+      : "without querying the code index since your last index query";
   const intro =
     phase === "post"
-      ? `[code-index] That broad ${what}${largeResult ? " touched many files" : ""} ran without using the workspace index in this session.`
-      : `[code-index] You are about to run a broad ${what} without using the workspace index in this session.`;
+      ? `[code-index] That broad ${what}${largeResult ? " touched many files" : ""} ran ${withoutIndex}.`
+      : `[code-index] You are about to run a broad ${what} ${withoutIndex}.`;
+  const exploreNote =
+    broad.kind === "explore"
+      ? " Locate the relevant files and line ranges with the code index first, then pass them in the Explore prompt (Explore child sessions cannot call code-index tools)."
+      : "";
   return (
-    `${intro} Prefer the code-index tools first: search_symbol / get_symbol_at for definitions, find_references for usages, ` +
+    `${intro}${exploreNote} Prefer the code-index tools first: search_symbol / get_symbol_at for definitions, find_references for usages, ` +
     "analyze_calls for call chains, search_docs for Markdown/plain-text documentation, search_file for git-aware filename globs. " +
     'Results carry an `index` block (partial/stale). Fall back to grep/Read only when the index cannot answer (locals, string literals, unsupported files) or tools return state "disabled".'
   );
