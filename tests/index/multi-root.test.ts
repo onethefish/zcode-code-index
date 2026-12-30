@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { IndexPipeline } from "../../src/index/pipeline.js";
-import { findReferences, getFileStructure, indexStatus, normalizeRelative, searchDocs, searchFile, searchSymbol } from "../../src/mcp/tools.js";
+import { findReferences, getFileStructure, indexStatus, normalizeRelative, readSymbol, searchDocs, searchFile, searchSymbol, searchText } from "../../src/mcp/tools.js";
 import { normalizeRoot, toPosix } from "../../src/util/paths.js";
 
 async function write(root: string, relativePath: string, content: string): Promise<void> {
@@ -108,6 +108,18 @@ describe("multi-root IndexPipeline and tools", () => {
     );
     const onlyB = (await searchDocs(ctx, { query: "共享关键词", paths: [`${basename(rootB)}/docs`] })) as { matches: Array<{ file: string }> };
     expect(onlyB.matches.map((match) => match.file)).toEqual([toPosix(join(rootB, "docs/guide.md"))]);
+  });
+
+  it("reads and searches by absolute path, source folder label and shared prefix", async () => {
+    const file = toPosix(join(rootB, "src/b.ts"));
+    for (const path of [file, `${basename(rootB)}/src/b.ts`]) {
+      expect(await readSymbol(ctx, { file: path, line: 2 })).toMatchObject({ symbol: { file, name: "beta" }, startLine: 2 });
+      expect(await searchText(ctx, { paths: [path], query: "function" })).toMatchObject({ matches: [{ file, line: 2 }] });
+    }
+    expect(await searchText(ctx, { paths: ["src"], query: "export function" })).toMatchObject({ matches: expect.arrayContaining([
+      expect.objectContaining({ file }), expect.objectContaining({ file: toPosix(join(rootA, "src/a.ts")) }),
+    ]) });
+    expect(await readSymbol(ctx, { file: join(data, "src/b.ts"), line: 2 })).toHaveProperty("error");
   });
 
   it("detects touched files in a secondary root and rebuilds them immediately", async () => {

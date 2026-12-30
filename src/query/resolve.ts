@@ -1,6 +1,7 @@
 import { dirname, posix } from "node:path";
 import type { RefKind, SymbolKind } from "../extract/types.js";
 import type { IndexStore, RefRow, SymbolRow } from "../index/store.js";
+import { JavaLookup } from "./java.js";
 
 const CALLABLE = new Set<SymbolKind>(["function", "method", "constructor"]);
 const TYPE_LIKE = new Set<SymbolKind>(["class", "interface", "struct", "record", "enum", "annotation", "trait", "type", "type_alias", "namespace", "object"]);
@@ -15,6 +16,7 @@ export interface SymbolLocator {
   container?: string;
   file?: string;
   line?: number;
+  column?: number;
   kind?: SymbolKind;
 }
 
@@ -25,6 +27,7 @@ export interface Resolution {
 }
 
 export interface RefContext {
+  java?: JavaLookup;
   fileId: number;
   file: string;
   package: string;
@@ -56,6 +59,7 @@ export interface CallEdge {
   line: number;
   kind: RefKind;
   receiver: string;
+  confidence: Confidence;
 }
 
 export interface CallNode {
@@ -76,14 +80,15 @@ export function locateSymbol(store: IndexStore, locator: SymbolLocator): SymbolR
   if (locator.id !== undefined) {
     const byId = store.symbolById(locator.id);
     candidates = byId ? [byId] : [];
-  } else if (locator.file && locator.line !== undefined && locator.name) {
+  } else if (locator.file && locator.line !== undefined) {
     const file = store.fileByPath(locator.file);
-    const wanted = locator.name.toLowerCase();
+    const wanted = locator.name?.toLowerCase();
     const line = locator.line;
-    const inPosition = file
-      ? store.symbolsInFile(file.id).filter((symbol) => symbol.name.toLowerCase() === wanted && rangeCovers(symbol, line))
+    const column = locator.column;
+    candidates = file
+      ? store.symbolsInFile(file.id).filter((symbol) => (!wanted || symbol.name.toLowerCase() === wanted) && rangeCovers(symbol, line)
+        && (column === undefined || ((symbol.line !== line || column >= symbol.column) && (symbol.endLine !== line || column < symbol.endColumn))))
       : [];
-    candidates = inPosition.length > 0 ? inPosition : store.symbolsByNameLower(wanted);
   } else if (locator.name) {
     candidates = store.symbolsByNameLower(locator.name.toLowerCase());
   } else {
@@ -92,11 +97,16 @@ export function locateSymbol(store: IndexStore, locator: SymbolLocator): SymbolR
   if (locator.kind) candidates = candidates.filter((symbol) => symbol.kind === locator.kind);
   if (locator.file) {
     const file = locator.file;
-    candidates = candidates.filter((symbol) => symbol.file === file || sameStem(symbol.file, file));
+    candidates = candidates.filter((symbol) => symbol.file === file || (!posix.extname(file) && sameStem(symbol.file, file)));
   }
   if (locator.container) {
     const wanted = locator.container.toLowerCase();
     candidates = candidates.filter((symbol) => matchesContainer(symbol, wanted));
+  }
+  if (locator.file && locator.line !== undefined && !locator.name) {
+    // Keep innermost declarations. Multiple siblings on one line still require disambiguation.
+    const containers = new Set(candidates.map((symbol) => symbol.container));
+    candidates = candidates.filter((outer) => !containers.has(outer.qualifiedName));
   }
   return candidates
     .map((symbol) => ({ symbol, score: rankScore(symbol, locator) }))
@@ -163,16 +173,25 @@ function kindsForSymbol(kind: SymbolKind): RefKind[] {
  * receiver type, imports and the package rules of the language family.
  */
 export function resolveRef(store: IndexStore, ref: RefRow, context: RefContext, cache?: Map<number, RefContext>): Resolution[] {
+  const javaCall = ref.kind === "call" && context.lang === "java";
+  if (javaCall || (context.lang === "java" && (ref.kind === "extends" || ref.kind === "implements"))) {
+    context.java ??= new JavaLookup(store, (id) => id === context.fileId ? context : contextFor(store, id, cache));
+    const result = context.java.resolve(ref);
+    if (result) return result;
+  }
   const kinds = kindsForRef(ref.kind);
   let candidates = store.symbolsByNameLower(ref.name.toLowerCase());
   if (kinds) candidates = candidates.filter((symbol) => kinds.has(symbol.kind));
+  if (context.lang === "java") candidates = candidates.filter((symbol) => symbol.name === ref.name);
   const scored = candidates
     .map((candidate) => ({ candidate, score: scoreCandidate(store, ref, candidate, context, cache) }))
+    .filter((entry) => entry.score >= 0)
     .sort((a, b) => b.score - a.score || a.candidate.qualifiedName.localeCompare(b.candidate.qualifiedName));
-  return scored.map((entry, index) => ({ ...entry, confidence: confidenceAt(scored, index) }));
+  return scored.map((entry, index) => ({ ...entry, confidence: javaCall ? "low" : confidenceAt(scored, index) }));
 }
 
 function confidenceAt(scored: { score: number }[], index: number): Confidence {
+  if (index > 0) return "low";
   const mine = scored[index]!.score;
   const rival = scored[index + 1]?.score ?? -Infinity;
   if (rival === -Infinity) return "high";
@@ -200,7 +219,7 @@ function visibilityScore(store: IndexStore, ref: RefRow, candidate: SymbolRow, c
   const candidateContext = contextFor(store, candidate.fileId, cache);
   const sameFile = candidate.fileId === ref.fileId;
   if (context.lang === "java" || context.lang === "kotlin") {
-    if (context.package !== "" && context.package === candidateContext.package) return sameFile ? 0 : 3;
+    if (context.package === candidateContext.package && (context.package !== "" || context.lang === candidateContext.lang)) return sameFile ? 0 : 3;
     const typeName = topTypeName(candidate, candidateContext.package);
     const imported = context.imports.some(
       (imp) =>
@@ -353,7 +372,7 @@ export function callTree(
   options: { depth?: number; maxNodes?: number; maxChildren?: number } = {},
 ): { root: CallNode; nodes: number; truncated: boolean } {
   const depth = Math.min(options.depth ?? 2, 5);
-  const maxNodes = Math.min(options.maxNodes ?? 200, 1000);
+  const maxNodes = Math.max(1, Math.min(Math.trunc(options.maxNodes ?? 200), 1000));
   const maxChildren = Math.min(options.maxChildren ?? 25, 100);
   const contexts = new Map<number, RefContext>();
   let nodes = 1;
@@ -366,6 +385,7 @@ export function callTree(
     const addEdge = (key: string, target: SymbolRow | null, fileLevel: string | undefined, via: CallEdge): void => {
       const edge = edges.get(key) ?? { target, fileLevel, via: [] };
       if (edge.via.length < 3) edge.via.push(via);
+      else truncated = true;
       edges.set(key, edge);
     };
     if (direction === "incoming") {
@@ -374,7 +394,7 @@ export function callTree(
       for (const reference of found.references) {
         if (reference.confidence === "low") continue;
         const caller = enclosingSymbol(store, reference.fileId, reference.container, reference.line);
-        const via = { file: reference.file, line: reference.line, kind: reference.kind, receiver: reference.receiver };
+        const via = { file: reference.file, line: reference.line, kind: reference.kind, receiver: reference.receiver, confidence: reference.confidence };
         if (caller) addEdge(String(caller.id), caller, undefined, via);
         else addEdge(`${reference.fileId}:file`, null, reference.file, via);
       }
@@ -384,28 +404,25 @@ export function callTree(
         const resolutions = resolveRef(store, ref, contextFor(store, ref.fileId, contexts), contexts);
         const best = resolutions[0];
         if (!best || best.score < 0) continue;
-        const targets = best.confidence === "high" ? [best.candidate] : resolutions.slice(0, 2).map((entry) => entry.candidate);
-        for (const target of targets) addEdge(String(target.id), target, undefined, { file: ref.file, line: ref.line, kind: ref.kind, receiver: ref.receiver });
+        const targets = best.confidence === "high" ? [best] : resolutions.filter((entry) => entry.score >= 0 && entry.score >= best.score - 1);
+        if (targets.length > 2) truncated = true;
+        for (const { candidate, confidence } of targets.slice(0, 2)) {
+          addEdge(String(candidate.id), candidate, undefined, { file: ref.file, line: ref.line, kind: ref.kind, receiver: ref.receiver, confidence });
+        }
       }
     }
-    const ordered = [...edges.entries()].sort((a, b) => orderKey(a[1]) .localeCompare(orderKey(b[1])));
-    for (const [, edge] of ordered) {
-      if (node.children.length >= maxChildren) {
+    const ordered = [...edges.values()].sort((a, b) => orderKey(a).localeCompare(orderKey(b)));
+    for (const edge of ordered) {
+      if (nodes >= maxNodes || node.children.length >= maxChildren) {
         truncated = true;
         break;
       }
-      if (!edge.target) {
-        nodes++;
-        node.children.push({ symbol: null, file: edge.fileLevel, via: edge.via, children: [] });
-        continue;
-      }
-      if (ancestors.has(edge.target.id) || nodes >= maxNodes) {
-        // Recursion and the node budget keep the edge visible but stop the descent.
-        truncated ||= nodes >= maxNodes;
-        node.children.push({ symbol: edge.target, via: edge.via, children: [] });
-        continue;
-      }
       nodes++;
+      if (!edge.target || ancestors.has(edge.target.id)) {
+        // File-level and recursive leaves are visible nodes, too.
+        node.children.push({ symbol: edge.target, file: edge.fileLevel, via: edge.via, children: [] });
+        continue;
+      }
       const child = expand(edge.target, level + 1, new Set([...ancestors, edge.target.id]));
       // Call sites live on the edge, i.e. on the child as seen from its parent.
       child.via = edge.via;

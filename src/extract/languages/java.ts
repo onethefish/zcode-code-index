@@ -26,6 +26,10 @@ const JAVA_MODIFIERS = new Set(["static", "abstract", "final", "public", "protec
 const NON_VALUE_KINDS = new Set<SymbolKind>(["method", "constructor", "property", "field", "variable"]);
 
 const HERITAGE_TYPE_NODES = new Set(["type_identifier", "generic_type", "scoped_type_identifier", "annotated_type"]);
+const LOCAL_SCOPES = new Set([
+  "method_declaration", "constructor_declaration", "compact_constructor_declaration", "lambda_expression",
+  "block", "constructor_body", "for_statement", "enhanced_for_statement", "catch_clause", "try_with_resources_statement",
+]);
 
 /**
  * Extracts declarations, references and imports from one Java source file.
@@ -39,6 +43,7 @@ class JavaExtractor {
   private readonly importedLocals = new Set<string>();
   /** Names bound by parameters or function-local declarations somewhere in the file. */
   private readonly localNames = new Set<string>();
+  private readonly scopes: Map<string, string>[] = [];
   /** > 0 inside a method/constructor/initializer body. */
   private functionDepth = 0;
   /** > 0 inside an anonymous class body (object creation or enum constant body). */
@@ -77,6 +82,13 @@ class JavaExtractor {
   }
 
   private visit(node: Node): void {
+    if (!LOCAL_SCOPES.has(node.type)) return this.visitNode(node);
+    this.scopes.push(new Map());
+    this.visitNode(node);
+    this.scopes.pop();
+  }
+
+  private visitNode(node: Node): void {
     switch (node.type) {
       case "package_declaration":
         this.visitPackage(node);
@@ -220,6 +232,7 @@ class JavaExtractor {
     if (modifiersNode) this.visitModifiers(modifiersNode);
     const typeNode = node.childForFieldName("type");
     if (typeNode) this.visit(typeNode);
+    const declaredType = this.declaredType(typeNode);
     const declarators = childrenByType(node, "variable_declarator");
     if (declarators.length === 0) return;
     const signature = this.fieldSignature(node);
@@ -235,7 +248,8 @@ class JavaExtractor {
         this.sink.open({
           name,
           kind: "field",
-          range: rangeOf(declarator),
+          range: rangeOf(declarators.length === 1 ? node : declarator),
+          declaredType,
           signature,
           doc,
           modifiers,
@@ -326,7 +340,8 @@ class JavaExtractor {
     const name = nameText(nameNode, this.source);
     if (name && nameNode) {
       const receiver = object ? firstLine(this.text(object), 80) : "";
-      this.addRef(name, "call", nameNode, receiver);
+      const local = object?.type === "identifier" ? this.scopes.findLast((scope) => scope.has(receiver)) : undefined;
+      this.addRef(name, "call", nameNode, receiver, local?.get(receiver));
     }
     if (object) this.visit(object);
     const typeArguments = node.childForFieldName("type_arguments");
@@ -481,11 +496,11 @@ class JavaExtractor {
     const parameters = node.childForFieldName("parameters");
     if (parameters) {
       if (parameters.type === "identifier") {
-        this.localNames.add(this.text(parameters));
+        this.bindLocal(this.text(parameters));
       } else if (parameters.type === "inferred_parameters") {
         for (let i = 0; i < parameters.namedChildCount; i++) {
           const child = parameters.namedChild(i);
-          if (child?.type === "identifier") this.localNames.add(this.text(child));
+          if (child?.type === "identifier") this.bindLocal(this.text(child));
         }
       } else {
         this.visit(parameters);
@@ -499,42 +514,52 @@ class JavaExtractor {
     }
   }
 
+  private declaredType(node: Node | null): string | undefined {
+    const type = node && this.typeInfo(node);
+    return type && !type.receiver.endsWith("…") ? [type.receiver, type.name].filter(Boolean).join(".") : undefined;
+  }
+
+  private bindLocal(name: string, node?: Node): void {
+    this.localNames.add(name);
+    this.scopes.at(-1)?.set(name, node ? this.declaredType(node.childForFieldName("type")) ?? "" : "");
+  }
+
   private visitLocalVariableDeclaration(node: Node): void {
     for (const declarator of childrenByType(node, "variable_declarator")) {
       const name = nameText(declarator.childForFieldName("name"), this.source);
-      if (name) this.localNames.add(name);
+      if (name) this.bindLocal(name, node);
     }
     this.visitChildren(node);
   }
 
   private visitFormalParameter(node: Node): void {
     const name = nameText(node.childForFieldName("name"), this.source);
-    if (name) this.localNames.add(name);
+    if (name) this.bindLocal(name, node);
     this.visitChildren(node);
   }
 
   private visitSpreadParameter(node: Node): void {
     const declarator = childrenByType(node, "variable_declarator")[0];
     const name = nameText(declarator?.childForFieldName("name"), this.source);
-    if (name) this.localNames.add(name);
+    if (name) this.bindLocal(name);
     this.visitChildren(node);
   }
 
   private visitCatchParameter(node: Node): void {
     const name = nameText(node.childForFieldName("name"), this.source);
-    if (name) this.localNames.add(name);
+    if (name) this.bindLocal(name);
     this.visitChildren(node);
   }
 
   private visitEnhancedFor(node: Node): void {
     const name = nameText(node.childForFieldName("name"), this.source);
-    if (name) this.localNames.add(name);
+    if (name) this.bindLocal(name, node);
     this.visitChildren(node);
   }
 
   private visitResource(node: Node): void {
     const name = nameText(node.childForFieldName("name"), this.source);
-    if (name) this.localNames.add(name);
+    if (name) this.bindLocal(name, node);
     this.visitChildren(node);
   }
 
@@ -584,8 +609,8 @@ class JavaExtractor {
     return dot >= 0 ? qualified.slice(dot + 1) : qualified;
   }
 
-  private addRef(name: string, kind: RefKind, node: Node, receiver = ""): void {
-    this.refs.push({ name, kind, range: rangeOf(node), receiver, container: this.sink.container });
+  private addRef(name: string, kind: RefKind, node: Node, receiver = "", localReceiverType?: string): void {
+    this.refs.push({ name, kind, range: rangeOf(node), receiver, container: this.sink.container, localReceiverType });
   }
 
   private doc(node: Node): string | undefined {

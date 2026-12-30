@@ -5,11 +5,42 @@ import { parentPort } from "node:worker_threads";
 
 // src/index/index-file.ts
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+
+// src/index/source-file.ts
+import { constants, realpathSync } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
+import { isAbsolute, join, relative, sep } from "node:path";
+async function readSourceFile(path, expected, maxBytes) {
+  if (!expected) return { skipped: "unsafe" };
+  try {
+    const before = await lstat(path);
+    if (!before.isFile() || relative(expected, await realpath(path)) !== "") return { skipped: "unsafe" };
+    if (before.size > maxBytes) return { skipped: "tooLarge" };
+    const handle2 = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const stat = await handle2.stat();
+      if (!stat.isFile() || stat.dev !== before.dev || stat.ino !== before.ino || stat.size !== before.size) return { skipped: "changed" };
+      const raw = Buffer.allocUnsafe(stat.size);
+      let offset = 0;
+      while (offset < raw.length) {
+        const { bytesRead } = await handle2.read(raw, offset, raw.length - offset, offset);
+        if (!bytesRead) return { skipped: "changed" };
+        offset += bytesRead;
+      }
+      const after = await handle2.stat();
+      if (stat.size !== after.size || stat.mtimeMs !== after.mtimeMs || stat.ctimeMs !== after.ctimeMs) return { skipped: "changed" };
+      return { raw };
+    } finally {
+      await handle2.close();
+    }
+  } catch {
+    return { skipped: "unavailable" };
+  }
+}
 
 // src/extract/runtime.ts
 import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join as join2, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // node_modules/web-tree-sitter/tree-sitter.js
@@ -4704,6 +4735,18 @@ var TYPE_KINDS = /* @__PURE__ */ new Map([
 var JAVA_MODIFIERS = /* @__PURE__ */ new Set(["static", "abstract", "final", "public", "protected", "private"]);
 var NON_VALUE_KINDS = /* @__PURE__ */ new Set(["method", "constructor", "property", "field", "variable"]);
 var HERITAGE_TYPE_NODES = /* @__PURE__ */ new Set(["type_identifier", "generic_type", "scoped_type_identifier", "annotated_type"]);
+var LOCAL_SCOPES = /* @__PURE__ */ new Set([
+  "method_declaration",
+  "constructor_declaration",
+  "compact_constructor_declaration",
+  "lambda_expression",
+  "block",
+  "constructor_body",
+  "for_statement",
+  "enhanced_for_statement",
+  "catch_clause",
+  "try_with_resources_statement"
+]);
 var JavaExtractor = class {
   constructor(source) {
     this.source = source;
@@ -4716,6 +4759,7 @@ var JavaExtractor = class {
   importedLocals = /* @__PURE__ */ new Set();
   /** Names bound by parameters or function-local declarations somewhere in the file. */
   localNames = /* @__PURE__ */ new Set();
+  scopes = [];
   /** > 0 inside a method/constructor/initializer body. */
   functionDepth = 0;
   /** > 0 inside an anonymous class body (object creation or enum constant body). */
@@ -4746,6 +4790,12 @@ var JavaExtractor = class {
     }
   }
   visit(node) {
+    if (!LOCAL_SCOPES.has(node.type)) return this.visitNode(node);
+    this.scopes.push(/* @__PURE__ */ new Map());
+    this.visitNode(node);
+    this.scopes.pop();
+  }
+  visitNode(node) {
     switch (node.type) {
       case "package_declaration":
         this.visitPackage(node);
@@ -4883,6 +4933,7 @@ var JavaExtractor = class {
     if (modifiersNode) this.visitModifiers(modifiersNode);
     const typeNode = node.childForFieldName("type");
     if (typeNode) this.visit(typeNode);
+    const declaredType = this.declaredType(typeNode);
     const declarators = childrenByType(node, "variable_declarator");
     if (declarators.length === 0) return;
     const signature = this.fieldSignature(node);
@@ -4898,7 +4949,8 @@ var JavaExtractor = class {
         this.sink.open({
           name: name2,
           kind: "field",
-          range: rangeOf(declarator),
+          range: rangeOf(declarators.length === 1 ? node : declarator),
+          declaredType,
           signature,
           doc,
           modifiers
@@ -4983,7 +5035,8 @@ var JavaExtractor = class {
     const name2 = nameText(nameNode, this.source);
     if (name2 && nameNode) {
       const receiver = object ? firstLine(this.text(object), 80) : "";
-      this.addRef(name2, "call", nameNode, receiver);
+      const local = object?.type === "identifier" ? this.scopes.findLast((scope) => scope.has(receiver)) : void 0;
+      this.addRef(name2, "call", nameNode, receiver, local?.get(receiver));
     }
     if (object) this.visit(object);
     const typeArguments = node.childForFieldName("type_arguments");
@@ -5124,11 +5177,11 @@ var JavaExtractor = class {
     const parameters = node.childForFieldName("parameters");
     if (parameters) {
       if (parameters.type === "identifier") {
-        this.localNames.add(this.text(parameters));
+        this.bindLocal(this.text(parameters));
       } else if (parameters.type === "inferred_parameters") {
         for (let i2 = 0; i2 < parameters.namedChildCount; i2++) {
           const child = parameters.namedChild(i2);
-          if (child?.type === "identifier") this.localNames.add(this.text(child));
+          if (child?.type === "identifier") this.bindLocal(this.text(child));
         }
       } else {
         this.visit(parameters);
@@ -5141,37 +5194,45 @@ var JavaExtractor = class {
       this.functionDepth--;
     }
   }
+  declaredType(node) {
+    const type = node && this.typeInfo(node);
+    return type && !type.receiver.endsWith("…") ? [type.receiver, type.name].filter(Boolean).join(".") : void 0;
+  }
+  bindLocal(name2, node) {
+    this.localNames.add(name2);
+    this.scopes.at(-1)?.set(name2, node ? this.declaredType(node.childForFieldName("type")) ?? "" : "");
+  }
   visitLocalVariableDeclaration(node) {
     for (const declarator of childrenByType(node, "variable_declarator")) {
       const name2 = nameText(declarator.childForFieldName("name"), this.source);
-      if (name2) this.localNames.add(name2);
+      if (name2) this.bindLocal(name2, node);
     }
     this.visitChildren(node);
   }
   visitFormalParameter(node) {
     const name2 = nameText(node.childForFieldName("name"), this.source);
-    if (name2) this.localNames.add(name2);
+    if (name2) this.bindLocal(name2, node);
     this.visitChildren(node);
   }
   visitSpreadParameter(node) {
     const declarator = childrenByType(node, "variable_declarator")[0];
     const name2 = nameText(declarator?.childForFieldName("name"), this.source);
-    if (name2) this.localNames.add(name2);
+    if (name2) this.bindLocal(name2);
     this.visitChildren(node);
   }
   visitCatchParameter(node) {
     const name2 = nameText(node.childForFieldName("name"), this.source);
-    if (name2) this.localNames.add(name2);
+    if (name2) this.bindLocal(name2);
     this.visitChildren(node);
   }
   visitEnhancedFor(node) {
     const name2 = nameText(node.childForFieldName("name"), this.source);
-    if (name2) this.localNames.add(name2);
+    if (name2) this.bindLocal(name2, node);
     this.visitChildren(node);
   }
   visitResource(node) {
     const name2 = nameText(node.childForFieldName("name"), this.source);
-    if (name2) this.localNames.add(name2);
+    if (name2) this.bindLocal(name2, node);
     this.visitChildren(node);
   }
   visitInstanceof(node) {
@@ -5208,8 +5269,8 @@ var JavaExtractor = class {
     const dot = qualified.lastIndexOf(".");
     return dot >= 0 ? qualified.slice(dot + 1) : qualified;
   }
-  addRef(name2, kind, node, receiver = "") {
-    this.refs.push({ name: name2, kind, range: rangeOf(node), receiver, container: this.sink.container });
+  addRef(name2, kind, node, receiver = "", localReceiverType) {
+    this.refs.push({ name: name2, kind, range: rangeOf(node), receiver, container: this.sink.container, localReceiverType });
   }
   doc(node) {
     return docCommentAbove(node, this.source);
@@ -6966,17 +7027,17 @@ var EXTRACTORS = [typescriptExtractor, tsxExtractor, javaExtractor, kotlinExtrac
 function resolveWasmLocation(override) {
   const here = dirname(fileURLToPath(import.meta.url));
   const repo = resolve(here, "..", "..");
-  const pluginGrammars = join(repo, "plugins", "zcode-code-index", "grammars");
+  const pluginGrammars = join2(repo, "plugins", "zcode-code-index", "grammars");
   const candidates = [];
-  if (override) candidates.push({ coreWasm: join(override, "tree-sitter.wasm"), grammarDir: override });
-  candidates.push({ coreWasm: join(here, "grammars", "tree-sitter.wasm"), grammarDir: join(here, "grammars") });
-  candidates.push({ coreWasm: join(pluginGrammars, "tree-sitter.wasm"), grammarDir: pluginGrammars });
+  if (override) candidates.push({ coreWasm: join2(override, "tree-sitter.wasm"), grammarDir: override });
+  candidates.push({ coreWasm: join2(here, "grammars", "tree-sitter.wasm"), grammarDir: join2(here, "grammars") });
+  candidates.push({ coreWasm: join2(pluginGrammars, "tree-sitter.wasm"), grammarDir: pluginGrammars });
   candidates.push({
-    coreWasm: join(repo, "node_modules", "web-tree-sitter", "tree-sitter.wasm"),
-    grammarDir: join(repo, "node_modules", "tree-sitter-wasms", "out")
+    coreWasm: join2(repo, "node_modules", "web-tree-sitter", "tree-sitter.wasm"),
+    grammarDir: join2(repo, "node_modules", "tree-sitter-wasms", "out")
   });
   const usable = candidates.find(
-    (candidate) => existsSync(candidate.coreWasm) && existsSync(join(candidate.grammarDir, "tree-sitter-typescript.wasm"))
+    (candidate) => existsSync(candidate.coreWasm) && existsSync(join2(candidate.grammarDir, "tree-sitter-typescript.wasm"))
   );
   if (!usable) {
     throw new Error(
@@ -6988,7 +7049,7 @@ function resolveWasmLocation(override) {
 var parserInit;
 async function initParserModule(location) {
   parserInit ??= Parser.init({
-    locateFile: (file, directory) => /\.wasm$/.test(file) ? location.coreWasm : join(directory, file)
+    locateFile: (file, directory) => /\.wasm$/.test(file) ? location.coreWasm : join2(directory, file)
   });
   await parserInit;
 }
@@ -7007,7 +7068,7 @@ var ExtractRuntime = class _ExtractRuntime {
   async language(extractor) {
     let language = this.languages.get(extractor.grammarFile);
     if (!language) {
-      language = await Language.load(join(this.location.grammarDir, extractor.grammarFile));
+      language = await Language.load(join2(this.location.grammarDir, extractor.grammarFile));
       this.languages.set(extractor.grammarFile, language);
     }
     return language;
@@ -7048,7 +7109,13 @@ async function indexFiles(files, engineFactory = engine) {
   for (const file of files) {
     const started = performance.now();
     try {
-      const raw = await readFile(file.absPath);
+      const read = await readSourceFile(file.absPath, file.expectedPath ?? file.absPath, Math.min(file.maxBytes ?? MAX_PARSE_BYTES, MAX_PARSE_BYTES));
+      if ("skipped" in read) {
+        if (read.skipped === "unavailable") throw new Error("File unavailable during indexing");
+        results.push({ fileId: file.fileId, path: file.absPath, outcome: "skipped", bytes: 0, elapsedMs: 0 });
+        continue;
+      }
+      const { raw } = read;
       const bytes = raw.byteLength;
       if (bytes > MAX_PARSE_BYTES || looksBinary(raw)) {
         results.push({ fileId: file.fileId, path: file.absPath, outcome: "skipped", bytes, elapsedMs: 0 });

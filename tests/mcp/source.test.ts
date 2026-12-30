@@ -1,0 +1,159 @@
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { IndexPipeline } from "../../src/index/pipeline.js";
+import { getFileStructure, readSymbol, searchText, type ToolContext } from "../../src/mcp/tools.js";
+
+describe("read-only source tools", () => {
+  let root: string;
+  let data: string;
+  let ctx: ToolContext;
+  const source = [
+    "class A {",
+    "  run() {",
+    '    return "直播审核";',
+    "  }",
+    "}",
+    "class B { run() { return 2; } other() {} }",
+    'function long() { return "' + "😀".repeat(500) + '"; }',
+    "function a() {} function b() {}",
+  ].join("\r\n");
+
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), "source-tools-"));
+    data = await mkdtemp(join(tmpdir(), "source-index-"));
+    execFileSync("git", ["init", "--quiet", root], { windowsHide: true });
+    await mkdir(join(root, "sql"));
+    await mkdir(join(root, "replace"));
+    await writeFile(join(root, ".gitignore"), "omit.*\n");
+    await writeFile(join(root, "omit.ts"), 'function hidden() { return "never-expose"; }');
+    await writeFile(join(root, "omit.vue"), "never-expose");
+    await writeFile(join(root, "test.ts"), "\uFEFF" + source);
+    await writeFile(join(root, "stale.ts"), "function changing() { return 1; }");
+    await writeFile(join(root, "settings.yml"), "key: a.b[0]\nother: axb0\n");
+    await writeFile(join(root, "main.vue"), "<p>直播审核</p>");
+    await writeFile(join(root, "sql", "view.SQL"), "head\r\nSELECT 'A.B[0]', 'a.b[0]'\r\nFROM task\r\n");
+    await writeFile(join(root, "large.log"), "never-expose".repeat(500));
+    await writeFile(join(root, "binary.bin"), Buffer.from("never-expose\0"));
+    await writeFile(join(root, "invalid.dat"), Buffer.from([255, 65, 66]));
+    await writeFile(join(root, "min.js"), "//" + "x".repeat(2000) + "endMarker");
+    await writeFile(join(root, "repeat.cfg"), ('"target"'.repeat(8) + "\n").repeat(30));
+    await writeFile(join(root, "replace", "inside.ts"), "function safe() { return 0; }");
+    await writeFile(join(data, "inside.ts"), 'function safe() { return "never-expose"; }');
+    const pipeline = await IndexPipeline.open({
+      root, maxFileSizeBytes: 4000, rescanIntervalMs: 60_000,
+      storePath: join(data, "index.sqlite"), lockPath: join(data, "index.lock"),
+    });
+    ctx = { pipeline, projectRoot: root };
+    await pipeline.ensureFresh();
+    expect(await pipeline.waitUntilComplete(30_000)).toBe(true);
+  });
+
+  afterAll(async () => {
+    await ctx?.pipeline.close();
+    await rm(root, { recursive: true, force: true });
+    await rm(data, { recursive: true, force: true });
+  });
+
+  it("reads only the selected declaration with correct 1-based lines, BOM, CRLF and non-ASCII text", async () => {
+    const expected = {
+      startLine: 2, endLine: 4, truncated: false, symbol: { file: "test.ts", name: "run", line: 2, endLine: 4 },
+      source: 'run() {\n    return "直播审核";\n  }',
+    };
+    expect(await readSymbol(ctx, { name: "run", container: "A" })).toMatchObject(expected);
+    expect(await readSymbol(ctx, { file: "test.ts", line: 3 })).toMatchObject(expected);
+    expect(await readSymbol(ctx, { name: "run", container: "B" })).toMatchObject({ source: "run() { return 2; }" });
+    expect(await readSymbol(ctx, { file: "test.ts", line: 8, column: 28 })).toMatchObject({ source: "function b() {}" });
+  });
+
+  it("does not guess when a file position is inconsistent or names and lines are ambiguous", async () => {
+    for (const locator of [{ name: "run" }, { file: "test.ts", line: 6 }, { file: "test.ts", line: 8 }]) {
+      const result = await readSymbol(ctx, locator);
+      expect(result).toMatchObject({ total: 2, error: expect.stringMatching(/ambiguous/i) });
+      expect(result).not.toHaveProperty("source");
+    }
+    for (const locator of [{}, { name: "run", file: "test.ts", line: 7 }, { file: "test.ts", line: 42 }, { name: "a", file: "test.js" }]) {
+      expect(await readSymbol(ctx, locator)).toHaveProperty("error");
+    }
+  });
+
+  it("bounds the actual serialized JSON and reports the returned source range", async () => {
+    expect(await readSymbol(ctx, { name: "run", container: "A", maxLines: 2 })).toMatchObject({
+      truncated: true, startLine: 2, endLine: 3, source: 'run() {\n    return "直播审核";',
+    });
+    const clipped = await readSymbol(ctx, { name: "long", maxChars: 512 }) as { source: string };
+    expect(clipped).toMatchObject({ truncated: true, startLine: 7, endLine: 7 });
+    expect(clipped.source).toContain("function long");
+    expect(clipped.source).not.toMatch(/[\uD800-\uDBFF]$/);
+    expect(JSON.stringify(clipped).length).toBeLessThanOrEqual(512);
+    const text = await searchText(ctx, { query: "target", maxChars: 512 });
+    expect(text).toMatchObject({ truncated: true, reasons: ["maxChars"] });
+    expect(JSON.stringify(text).length).toBeLessThanOrEqual(512);
+    const tight = await searchText(ctx, { query: "target", maxChars: 512, context: 5 }) as { matches: { text: string }[] };
+    expect(tight.matches[0]?.text).toContain("target");
+    expect(JSON.stringify(tight).length).toBeLessThanOrEqual(512);
+  });
+
+  it("stops at the file scan cap and reports incomplete coverage even without a match", async () => {
+    const files = Array.from({ length: 5001 }, (_, i) => `config/${i}.ini`);
+    const list = vi.spyOn(ctx.pipeline, "listFiles").mockReturnValue(files);
+    const read = vi.spyOn(ctx.pipeline, "readListedFile").mockResolvedValue({ raw: Buffer.from("key=1") });
+    try {
+      expect(await searchText(ctx, { query: "absent" })).toMatchObject({
+        truncated: true, matches: [], scanned: 5000, reasons: ["scanBudget"],
+      });
+      expect(read).toHaveBeenCalledTimes(5000);
+    } finally {
+      read.mockRestore();
+      list.mockRestore();
+    }
+  });
+
+  it("rejects a stale same-length edit even if the timestamp is restored, and queues a refresh", async () => {
+    const path = join(root, "stale.ts");
+    const before = await stat(path);
+    await writeFile(path, "function changing() { return 2; }");
+    await utimes(path, before.atime, before.mtime);
+    const result = await readSymbol(ctx, { name: "changing" });
+    expect(result).toMatchObject({ error: expect.stringMatching(/stale/i) });
+    expect(result).not.toHaveProperty("source");
+    expect(await ctx.pipeline.waitUntilComplete(30_000)).toBe(true);
+    expect(await readSymbol(ctx, { name: "changing" })).toMatchObject({ source: "function changing() { return 2; }" });
+  });
+
+  it("matches literals in unindexed formats, with case, path, extension, line and context limits", async () => {
+    const result = await searchText(ctx, { query: "a.b[0]", extensions: [".sql"], paths: ["sql"], context: 1 });
+    expect(result).toMatchObject({ truncated: false, matches: [
+      { file: "sql/view.SQL", line: 2, column: 9, text: "SELECT 'A.B[0]', 'a.b[0]'", before: ["head"], after: ["FROM task"] },
+    ] });
+    expect(await searchText(ctx, { query: "a.b[0]", caseSensitive: true, paths: ["sql"] })).toMatchObject({ matches: [{ column: 19 }] });
+    expect(await searchText(ctx, { query: "a.b[0]", paths: ["settings.yml"] })).toMatchObject({ matches: [{ line: 1, column: 6 }] });
+    expect(await searchText(ctx, { query: "直播审核", extensions: ["vue"] })).toMatchObject({ matches: [{ file: "main.vue", line: 1 }] });
+    expect(await searchText(ctx, { query: "直播审核", limit: 1 })).toMatchObject({ truncated: true, reasons: ["limit"] });
+    expect(await searchText(ctx, { query: "endMarker" })).toMatchObject({ truncated: true,
+      matches: [{ column: 2003, clipped: true, text: expect.stringContaining("endMarker") }] });
+  });
+
+  it("rejects invalid paths and keeps ignored, binary and oversized files out of both tools", async () => {
+    for (const file of ["../inside.ts", join(data, "inside.ts")]) {
+      expect(await readSymbol(ctx, { file, line: 1 })).toHaveProperty("error");
+      expect(await searchText(ctx, { query: "never-expose", paths: [file] })).toHaveProperty("error");
+      await getFileStructure(ctx, { file });
+    }
+    expect(await readSymbol(ctx, { file: "omit.ts", line: 1 })).not.toHaveProperty("source");
+    expect(ctx.pipeline.store.symbolsByNameLower("hidden")).toEqual([]);
+    expect(await searchText(ctx, { query: "never-expose" })).toMatchObject({ matches: [], skipped: { tooLarge: 1, binary: 2 } });
+    expect(await searchText(ctx, { query: " " })).toHaveProperty("error");
+  });
+
+  it("revalidates listed paths if a parent directory becomes an outside link between scans", async () => {
+    const replaced = join(root, "replace");
+    await rename(replaced, join(root, "original"));
+    await symlink(data, replaced, process.platform === "win32" ? "junction" : "dir");
+    expect(await searchText(ctx, { paths: ["replace"], query: "never-expose" })).toMatchObject({ matches: [], skipped: { unsafe: 1 } });
+    expect(await readSymbol(ctx, { name: "safe" })).not.toHaveProperty("source");
+    expect(await readSymbol(ctx, { file: "replace/inside.ts", line: 1 })).not.toHaveProperty("source");
+  });
+});

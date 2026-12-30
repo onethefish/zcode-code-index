@@ -293,13 +293,32 @@ describe("PreToolUse / PostToolUse hooks", () => {
     const context = hookSpecific(output)?.additionalContext as string | undefined;
     expect(context).toContain("Explore child sessions cannot call code-index tools");
     expect(context).toContain("pass concrete paths and line ranges");
-    expect(context).toContain("prefer the code-index-explorer subagent");
+    expect(context).toContain("code-index-explorer is optional");
   });
 
-  it("points symbol prompts at the code-index-explorer subagent as the Explore replacement", async () => {
-    const output = await hook("prompt", { prompt: "谁调用了 alpha？" });
-    const context = hookSpecific(output)?.additionalContext as string | undefined;
-    expect(context).toContain("code-index-explorer");
-    expect(context).toContain("prefer the code-index-explorer subagent");
+  it.each(["请帮我看看 直播 审核是如何执行的。", "直播审核执行流程", "帮我梳理直播审核的链路", "订单是怎么处理的？"])(
+    "suggests a shallow main path for %s without picking an agent",
+    async (prompt) => {
+      const context = hookSpecific(await hook("prompt", { prompt }))?.additionalContext as string;
+      expect(context).toContain("analyze_calls");
+      expect(context).toContain("depth 1");
+      expect(context).toContain("read_symbol");
+      expect(context).not.toMatch(/prefer|explorer/i);
+      expect(context.length).toBeLessThan(370);
+      setProjectEnabledByKey(dataDir, projectKey(project), false);
+      expect(await hook("prompt", { prompt })).toBeUndefined();
+    },
+  );
+
+  it.each(["执行 npm test", "请帮我执行这个命令", "如何执行 npm run build？", "执行脚本并打印结果", "修改按钮颜色"])(
+    "ignores %s", async (prompt) => expect(await hook("prompt", { prompt })).toBeUndefined(),
+  );
+
+  it.each(["read_symbol", "search_text"])("resets broad search reminders on %s", async (name) => {
+    const grep = { tool_name: "Grep", tool_input: { pattern: "x" } };
+    await hook("pre-tool", grep);
+    await hook("pre-tool", { tool_name: `mcp__plugin_zcode-code-index_code-index__${name}` });
+    expect(await hook("pre-tool", grep)).toBeUndefined();
+    expect(hookSpecific(await hook("pre-tool", grep))?.additionalContext).toContain("since your last index query");
   });
 });

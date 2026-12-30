@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -10,9 +11,12 @@ import { DatabaseSync } from "node:sqlite";
 /**
  * End-to-end smoke test of the built plugin: spawns `plugins/zcode-code-index/mcp-server.mjs`
  * over stdio (real worker threads), exercises every tool on a throwaway project, then
- * checks both hook modes. Usage: node scripts/smoke.mjs [projectDir]
+ * checks all four hook modes. Usage: node scripts/smoke.mjs [projectDir]
  */
 const root = resolve(import.meta.dirname, "..");
+// The Windows launcher can find Git Bash even when sh is not globally on PATH.
+const sh = process.platform === "win32" ? [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs")]
+  .filter(Boolean).map((base) => join(base, "Git", "bin", "sh.exe")).find(existsSync) ?? "sh" : "sh";
 const serverPath = join(root, "plugins", "zcode-code-index", "mcp-server.mjs");
 const project = process.argv[2] ? resolve(process.argv[2]) : await createProject();
 const dataDir = await mkdtemp(join(tmpdir(), "zcode-code-index-smoke-data-"));
@@ -70,6 +74,15 @@ Overview of the smoke project.
 Unrelated section.
 `,
   );
+  await write("sql/tasks.sql", "-- tasks\nSELECT '直播审核' FROM tasks\nWHERE active = 1;\n");
+  await write("app/Flow.java", `package app;
+interface AuditTaskRepository extends IRepository<AuditTask> { void submit(); }
+class Flow {
+  private final AuditTaskRepository taskRepository;
+  void execute() { taskRepository.getById(1); taskRepository.submit(); }
+  void getById(int id) {}
+}
+`);
   return dir;
 }
 
@@ -109,6 +122,40 @@ function notify(method, params) {
   child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
 }
 
+/** Fresh, sequential stdio client for restart, switch and multi-root checks. */
+async function withServer(run) {
+  const server = spawn(process.execPath, [serverPath], {
+    cwd: project, env: { ...process.env, ZCODE_PROJECT_DIR: project, ZCODE_PLUGIN_DATA: dataDir }, stdio: ["pipe", "pipe", "inherit"],
+  });
+  const closed = new Promise((done) => server.once("close", done));
+  const responses = createInterface({ input: server.stdout });
+  const lines = responses[Symbol.asyncIterator]();
+  let id = 0;
+  const send = (message) => server.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+  const call = async (method, params) => {
+    send({ method, params, id: ++id });
+    for (;;) {
+      const line = await lines.next();
+      if (line.done) throw new Error("MCP server exited before replying to " + method);
+      const message = JSON.parse(line.value);
+      if (message.id !== id) continue;
+      if (message.error) throw new Error(message.error.message);
+      return message.result;
+    }
+  };
+  const timeout = setTimeout(() => server.kill(), 30_000);
+  try {
+    await call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "0" } });
+    send({ method: "notifications/initialized", params: {} });
+    await run(async (name, args) => text(await call("tools/call", { name, arguments: args })));
+  } finally {
+    clearTimeout(timeout);
+    responses.close();
+    server.kill();
+    await closed;
+  }
+}
+
 const failures = [];
 function check(condition, label) {
   console.log(`${condition ? "ok  " : "FAIL"} ${label}`);
@@ -133,6 +180,10 @@ try {
     capabilities: {},
     clientInfo: { name: "smoke", version: "0" },
   });
+  const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+  const market = JSON.parse(await readFile(join(root, "marketplace.json"), "utf8"));
+  const buildInfo = JSON.parse(await readFile(join(pluginRoot, "BUILD_INFO.json"), "utf8"));
+  check([init.serverInfo?.version, market.plugins[0].version, builtManifest.version, buildInfo.version].every((v) => v === pkg.version), "MCP and package versions agree");
   check(Boolean(init.serverInfo?.name), `initialize -> ${init.serverInfo?.name} ${init.serverInfo?.version}`);
   notify("notifications/initialized", {});
 
@@ -140,9 +191,12 @@ try {
   const names = tools.tools.map((tool) => tool.name).sort();
   check(
     JSON.stringify(names) ===
-      JSON.stringify(["analyze_calls", "find_references", "get_file_structure", "get_symbol_at", "index_status", "search_docs", "search_file", "search_symbol"]),
+      JSON.stringify(["analyze_calls", "find_references", "get_file_structure", "get_symbol_at", "index_status", "read_symbol", "search_docs", "search_file", "search_symbol", "search_text"]),
     `tools/list -> ${names.join(", ")}`,
   );
+
+  check(names.every((name) => agentMarkdown.includes(`mcp__plugin_zcode-code-index_code-index__${name}`)), "explorer allows every MCP tool");
+  check(["read_symbol", "search_text"].every((name) => tools.tools.find((t) => t.name === name)?.annotations?.readOnlyHint), "new tools advertise read-only access");
 
   // Wait for background indexing of the throwaway project.
   let status;
@@ -160,6 +214,27 @@ try {
 
   const outline = text(await request("tools/call", { name: "get_file_structure", arguments: { file: "src/store.ts" } }));
   check(outline.outline.length === 2 && outline.outline[0].name === "Store" && outline.outline[0].doc === "Holds items.", `get_file_structure -> ${outline.outline.map((n) => `${n.kind} ${n.name}(${n.children?.length ?? 0})`).join(", ")}`);
+
+  const queryTool = async (name, args) => text(await request("tools/call", { name, arguments: args }));
+  const minimal = await queryTool("get_file_structure", { file: "src/store.ts", detail: "minimal", kinds: ["method"] });
+  check(minimal.outline.length === 1 && minimal.outline[0].children.length === 1 && !("signature" in minimal.outline[0]) &&
+    minimal.outline[0].children[0].endLine === 5, "minimal method outline keeps Store.add with its parent");
+  const method = await queryTool("read_symbol", { name: "add", container: "Store" });
+  const byLine = await queryTool("read_symbol", { file: "src/store.ts", line: 5 });
+  check(method.source?.includes("beta(item)") && method.startLine === 5 && method.endLine === 5 && byLine.source === method.source,
+    "read_symbol resolves by name or position");
+  const bounded = await queryTool("read_symbol", { name: "Store", maxLines: 1, maxChars: 512 });
+  check(bounded.truncated && bounded.endLine === 3 && JSON.stringify(bounded).length <= 512, "read_symbol honors output limits");
+  const sql = await queryTool("search_text", { query: "直播审核", paths: ["sql"], extensions: ["sql"], context: 1 });
+  check(sql.matches?.length === 1 && sql.matches[0].line === 2 && sql.matches[0].before[0] === "-- tasks" &&
+    sql.matches[0].after[0].includes("active"), "search_text finds SQL with context");
+  const limited = await queryTool("search_text", { query: "beta", limit: 1, maxChars: 512 });
+  check(limited.truncated && limited.matches.length === 1 && JSON.stringify(limited).length <= 512, "search_text honors match and JSON limits");
+  const cap = await queryTool("analyze_calls", { name: "alpha", direction: "incoming", maxNodes: 1 });
+  check(cap.truncated && cap.nodes === 1 && !cap.tree.children, "analyze_calls counts the root and caps file-level callers");
+  const flow = await queryTool("analyze_calls", { name: "execute", container: "Flow", direction: "outgoing", depth: 1 });
+  check(flow.nodes === 2 && flow.tree.children[0].symbol === "app.AuditTaskRepository.submit" &&
+    flow.tree.children[0].via[0].confidence === "high", "Java field resolution omits unknown inherited targets");
 
   const storeLine = (await readFile(join(project, "src", "store.ts"), "utf8")).split(/\r?\n/)[4];
   const betaColumn = storeLine.indexOf("beta") + 1;
@@ -197,55 +272,22 @@ try {
   reader.close();
   child.kill();
   await new Promise((r) => setTimeout(r, 300));
-  const second = spawn(process.execPath, [serverPath], { cwd: project, env: { ...process.env, ZCODE_PROJECT_DIR: project, ZCODE_PLUGIN_DATA: dataDir }, stdio: ["pipe", "pipe", "pipe"] });
-  const secondReader = createInterface({ input: second.stdout });
-  const secondPending = new Map();
-  secondReader.on("line", (line) => {
-    const message = JSON.parse(line);
-    const entry = secondPending.get(message.id);
-    if (entry) {
-      secondPending.delete(message.id);
-      entry(message.result);
-    }
+  await withServer(async (tool) => {
+    const again = await tool("search_symbol", { query: "Service" });
+    check(again.symbols[0]?.name === "Service" && again.symbols[0]?.qualifiedName === undefined, `restart reuses index -> ${again.symbols[0]?.name} @ ${again.symbols[0]?.file}:${again.symbols[0]?.line}`);
   });
-  const call = (id, method, params) => {
-    second.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-    return new Promise((r) => secondPending.set(id, r));
-  };
-  await call(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "0" } });
-  second.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} })}\n`);
-  const again = JSON.parse((await call(2, "tools/call", { name: "search_symbol", arguments: { query: "Service" } })).content[0].text);
-  check(again.symbols[0]?.name === "Service" && again.symbols[0]?.qualifiedName === undefined, `restart reuses index -> ${again.symbols[0]?.name} @ ${again.symbols[0]?.file}:${again.symbols[0]?.line}`);
-  secondReader.close();
-  second.kill();
 
   // Per-project switch: a disabled project answers with state "disabled" and hooks stay quiet.
   const canonicalProject = resolve(project).split("\\").join("/");
   const projectKey = createHash("sha256").update(process.platform === "win32" ? canonicalProject.toLowerCase() : canonicalProject).digest("hex").slice(0, 16);
   const settingsFile = join(dataDir, "settings.json");
   await writeFile(settingsFile, JSON.stringify({ version: 1, projects: { [projectKey]: { enabled: false } } }), "utf8");
-  const third = spawn(process.execPath, [serverPath], { cwd: project, env: { ...process.env, ZCODE_PROJECT_DIR: project, ZCODE_PLUGIN_DATA: dataDir }, stdio: ["pipe", "pipe", "pipe"] });
-  const thirdReader = createInterface({ input: third.stdout });
-  const thirdPending = new Map();
-  thirdReader.on("line", (line) => {
-    const message = JSON.parse(line);
-    const entry = thirdPending.get(message.id);
-    if (entry) { thirdPending.delete(message.id); entry(message.result); }
+  await withServer(async (tool) => {
+    for (const [name, args] of [["search_symbol", { query: "beta" }], ["index_status", {}], ["read_symbol", { name: "beta" }], ["search_text", { query: "alpha" }]]) {
+      const result = await tool(name, args);
+      check(result.disabled && result.state === "disabled" && !result.source && !result.matches, `disabled project -> ${name} honors switch`);
+    }
   });
-  const callThird = (id, method, params) => {
-    third.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}
-`);
-    return new Promise((r) => thirdPending.set(id, r));
-  };
-  await callThird(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "0" } });
-  third.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} })}
-`);
-  const disabledSearch = text(await callThird(2, "tools/call", { name: "search_symbol", arguments: { query: "beta" } }));
-  check(disabledSearch.disabled === true && disabledSearch.state === "disabled", `disabled project -> state=${disabledSearch.state}`);
-  const disabledStatus = text(await callThird(3, "tools/call", { name: "index_status", arguments: {} }));
-  check(disabledStatus.state === "disabled", `disabled project index_status -> state=${disabledStatus.state}`);
-  thirdReader.close();
-  third.kill();
   const disabledHookOut = await new Promise((done) => {
     const p = spawn(process.execPath, [serverPath, "hook", "session-start"], { env: { ...process.env, ZCODE_PLUGIN_DATA: dataDir }, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
@@ -260,7 +302,7 @@ try {
     let out = "";
     p.stdout.on("data", (c) => (out += String(c)));
     p.on("close", () => done(out));
-    p.stdin.end(`${JSON.stringify({ cwd: project, prompt: "谁调用了 alpha？" })}
+    p.stdin.end(`${JSON.stringify({ cwd: project, prompt: "直播审核执行流程" })}
 `);
   });
   check(disabledPromptOut.trim() === "", "hook prompt stays silent while index disabled");
@@ -288,15 +330,17 @@ try {
     let out = "";
     p.stdout.on("data", (c) => (out += String(c)));
     p.on("close", () => done(out));
-    p.stdin.end(`${JSON.stringify({ cwd: project, prompt: "谁调用了 alpha？" })}\n`);
+    p.stdin.end(`${JSON.stringify({ cwd: project, prompt: "请帮我看看 直播 审核是如何执行的。" })}\n`);
   });
-  check(JSON.parse(promptOut).hookSpecificOutput?.hookEventName === "UserPromptSubmit", "hook prompt matches call-chain question");
+  const promptHook = JSON.parse(promptOut).hookSpecificOutput;
+  check(promptHook?.hookEventName === "UserPromptSubmit" && /analyze_calls.*depth 1.*read_symbol/.test(promptHook.additionalContext),
+    "hook suggests a shallow trace for a workflow question");
   const quiet = await new Promise((done) => {
     const p = spawn(process.execPath, [serverPath, "hook", "prompt"], { env: hookEnv, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     p.stdout.on("data", (c) => (out += String(c)));
     p.on("close", () => done(out));
-    p.stdin.end(`${JSON.stringify({ cwd: project, prompt: "帮我调整一下页面颜色" })}\n`);
+    p.stdin.end(`${JSON.stringify({ cwd: project, prompt: "请执行 npm test" })}\n`);
   });
   check(quiet.trim() === "", "hook prompt stays silent for unrelated prompts");
   const docPromptOut = await new Promise((done) => {
@@ -311,7 +355,7 @@ try {
   // The sh wrappers used by hooks.json.
   const hooksDir = join(root, "plugins", "zcode-code-index", "hooks");
   const wrapper = await new Promise((done) => {
-    const p = spawn("sh", [join(hooksDir, "advise-prompt")], { env: { ...hookEnv, CLAUDE_PLUGIN_ROOT: join(root, "plugins", "zcode-code-index") }, stdio: ["pipe", "pipe", "pipe"] });
+    const p = spawn(sh, [join(hooksDir, "advise-prompt")], { env: { ...hookEnv, CLAUDE_PLUGIN_ROOT: join(root, "plugins", "zcode-code-index") }, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     p.stdout.on("data", (c) => (out += String(c)));
     p.on("close", (code) => done({ out, code }));
@@ -319,7 +363,7 @@ try {
   });
   check(wrapper.code === 0 && JSON.parse(wrapper.out).hookSpecificOutput?.hookEventName === "UserPromptSubmit", "sh wrapper advise-prompt works");
   const sessionWrapper = await new Promise((done) => {
-    const p = spawn("sh", [join(hooksDir, "advise-session")], { env: { ...hookEnv, CLAUDE_PLUGIN_ROOT: join(root, "plugins", "zcode-code-index") }, stdio: ["pipe", "pipe", "pipe"] });
+    const p = spawn(sh, [join(hooksDir, "advise-session")], { env: { ...hookEnv, CLAUDE_PLUGIN_ROOT: join(root, "plugins", "zcode-code-index") }, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     p.stdout.on("data", (c) => (out += String(c)));
     p.on("close", (code) => done({ out, code }));
@@ -412,7 +456,7 @@ try {
   );
 
   const preWrapper = await new Promise((done) => {
-    const p = spawn("sh", [join(hooksDir, "advise-tool-pre")], { env: { ...hookEnv, CLAUDE_PLUGIN_ROOT: join(root, "plugins", "zcode-code-index") }, stdio: ["pipe", "pipe", "pipe"] });
+    const p = spawn(sh, [join(hooksDir, "advise-tool-pre")], { env: { ...hookEnv, CLAUDE_PLUGIN_ROOT: join(root, "plugins", "zcode-code-index") }, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     p.stdout.on("data", (c) => (out += String(c)));
     p.on("close", (code) => done({ out, code }));
@@ -428,7 +472,7 @@ try {
   });
   check(preWrapper.code === 0 && JSON.parse(preWrapper.out).hookSpecificOutput?.hookEventName === "PreToolUse", "sh wrapper advise-tool-pre works");
   const postWrapper = await new Promise((done) => {
-    const p = spawn("sh", [join(hooksDir, "advise-tool-post")], { env: { ...hookEnv, CLAUDE_PLUGIN_ROOT: join(root, "plugins", "zcode-code-index") }, stdio: ["pipe", "pipe", "pipe"] });
+    const p = spawn(sh, [join(hooksDir, "advise-tool-post")], { env: { ...hookEnv, CLAUDE_PLUGIN_ROOT: join(root, "plugins", "zcode-code-index") }, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     p.stdout.on("data", (c) => (out += String(c)));
     p.on("close", (code) => done({ out, code }));
@@ -454,7 +498,7 @@ try {
   const viewDefs = new Map();
   const commandHandlers = new Map();
   const fakeCtx = {
-    extension: { id: "zcode-code-index@smoke", version: "0.5.2", path: pluginDir, dataPath: dataDir },
+    extension: { id: "zcode-code-index@smoke", version: builtManifest.version, path: pluginDir, dataPath: dataDir },
     log: { info() {}, warn() {}, error() {} },
     commands: { register(id, handler) { commandHandlers.set(id, handler); return { dispose() {} }; } },
     views: {
@@ -519,6 +563,14 @@ try {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   check(Boolean(multiDone) && multiDone.stats.filesIndexed >= 5, `multi-root index built -> ${multiDone?.stats.filesIndexed ?? 0} files`);
+  await callView("set_project_enabled", { key: "zcode:p-smoke-multi", enabled: true });
+  await withServer(async (tool) => {
+    const file = join(secondRoot, "lib", "extra.ts").replaceAll("\\", "/");
+    const hit = await tool("search_text", { query: "extraHelper", paths: ["lib"], extensions: ["ts"] });
+    check(hit.matches?.[0]?.file === file && hit.index?.roots?.length === 2, "search_text finds secondary-root file");
+    const source = await tool("read_symbol", { file, line: 1 });
+    check(source.source?.includes("return 7") && source.symbol.file === file, "read_symbol reads secondary-root absolute path");
+  });
   const multiOff = await callView("set_project_enabled", { key: "zcode:p-smoke-multi", enabled: false });
   const settingsAfterToggle = JSON.parse(await readFile(settingsFile, "utf8"));
   check(

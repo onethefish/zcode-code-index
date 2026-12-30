@@ -9,7 +9,7 @@ var __export = (target, all) => {
 // src/mcp/main.ts
 import { mkdir as mkdir3 } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
-import { join as join13 } from "node:path";
+import { join as join14 } from "node:path";
 
 // node_modules/@modelcontextprotocol/server/dist/chunk-Br0eD_fh.mjs
 var __create = Object.create;
@@ -2320,8 +2320,8 @@ var $ZodCheckMaxSize = /* @__PURE__ */ $constructor("$ZodCheckMaxSize", (inst, d
   (_a3 = inst._zod.def).when ?? (_a3.when = _whenHasSize);
   inst._zod.check = (payload) => {
     const input2 = payload.value;
-    const size = input2.size;
-    if (size <= def.maximum)
+    const size2 = input2.size;
+    if (size2 <= def.maximum)
       return;
     payload.issues.push({
       origin: getSizableOrigin(input2),
@@ -2340,8 +2340,8 @@ var $ZodCheckMinSize = /* @__PURE__ */ $constructor("$ZodCheckMinSize", (inst, d
   (_a3 = inst._zod.def).when ?? (_a3.when = _whenHasSize);
   inst._zod.check = (payload) => {
     const input2 = payload.value;
-    const size = input2.size;
-    if (size >= def.minimum)
+    const size2 = input2.size;
+    if (size2 >= def.minimum)
       return;
     payload.issues.push({
       origin: getSizableOrigin(input2),
@@ -2360,10 +2360,10 @@ var $ZodCheckSizeEquals = /* @__PURE__ */ $constructor("$ZodCheckSizeEquals", (i
   (_a3 = inst._zod.def).when ?? (_a3.when = _whenHasSize);
   inst._zod.check = (payload) => {
     const input2 = payload.value;
-    const size = input2.size;
-    if (size === def.size)
+    const size2 = input2.size;
+    if (size2 === def.size)
       return;
-    const tooBig = size > def.size;
+    const tooBig = size2 > def.size;
     payload.issues.push({
       origin: getSizableOrigin(input2),
       ...tooBig ? { code: "too_big", maximum: def.size } : { code: "too_small", minimum: def.size },
@@ -15139,11 +15139,11 @@ function _minSize(minimum, params) {
   });
 }
 // @__NO_SIDE_EFFECTS__
-function _size(size, params) {
+function _size(size2, params) {
   return new $ZodCheckSizeEquals({
     check: "size_equals",
     ...normalizeParams(params),
-    size
+    size: size2
   });
 }
 // @__NO_SIDE_EFFECTS__
@@ -18392,8 +18392,8 @@ var ZodFile = /* @__PURE__ */ $constructor("ZodFile", (inst, def) => {
   $ZodFile.init(inst, def);
   ZodType.init(inst, def);
   inst._zod.processJSONSchema = (ctx, json3, params) => fileProcessor(inst, ctx, json3, params);
-  inst.min = (size, params) => inst.check(_minSize(size, params));
-  inst.max = (size, params) => inst.check(_maxSize(size, params));
+  inst.min = (size2, params) => inst.check(_minSize(size2, params));
+  inst.max = (size2, params) => inst.check(_maxSize(size2, params));
   inst.mime = (types, params) => inst.check(_mime(Array.isArray(types) ? types : [types], params));
 });
 function file(params) {
@@ -25622,9 +25622,9 @@ var require_codegen = /* @__PURE__ */ __commonJSMin(((exports) => {
       const rhs = this.rhs === void 0 ? "" : ` = ${this.rhs}`;
       return `${varKind} ${this.name}${rhs};` + _n;
     }
-    optimizeNames(names, constants) {
+    optimizeNames(names, constants2) {
       if (!names[this.name.str]) return;
-      if (this.rhs) this.rhs = optimizeExpr(this.rhs, names, constants);
+      if (this.rhs) this.rhs = optimizeExpr(this.rhs, names, constants2);
       return this;
     }
     get names() {
@@ -25641,9 +25641,9 @@ var require_codegen = /* @__PURE__ */ __commonJSMin(((exports) => {
     render({ _n }) {
       return `${this.lhs} = ${this.rhs};` + _n;
     }
-    optimizeNames(names, constants) {
+    optimizeNames(names, constants2) {
       if (this.lhs instanceof code_1.Name && !names[this.lhs.str] && !this.sideEffects) return;
-      this.rhs = optimizeExpr(this.rhs, names, constants);
+      this.rhs = optimizeExpr(this.rhs, names, constants2);
       return this;
     }
     get names() {
@@ -25702,8 +25702,8 @@ var require_codegen = /* @__PURE__ */ __commonJSMin(((exports) => {
     optimizeNodes() {
       return `${this.code}` ? this : void 0;
     }
-    optimizeNames(names, constants) {
-      this.code = optimizeExpr(this.code, names, constants);
+    optimizeNames(names, constants2) {
+      this.code = optimizeExpr(this.code, names, constants2);
       return this;
     }
     get names() {
@@ -25729,12 +25729,12 @@ var require_codegen = /* @__PURE__ */ __commonJSMin(((exports) => {
       }
       return nodes.length > 0 ? this : void 0;
     }
-    optimizeNames(names, constants) {
+    optimizeNames(names, constants2) {
       const { nodes } = this;
       let i2 = nodes.length;
       while (i2--) {
         const n = nodes[i2];
-        if (n.optimizeNames(names, constants)) continue;
+        if (n.optimizeNames(names, constants2)) continue;
         subtractNames(names, n.names);
         nodes.splice(i2, 1);
       }
@@ -25781,11 +25781,11 @@ var require_codegen = /* @__PURE__ */ __commonJSMin(((exports) => {
       if (cond === false || !this.nodes.length) return void 0;
       return this;
     }
-    optimizeNames(names, constants) {
+    optimizeNames(names, constants2) {
       var _a3;
-      this.else = (_a3 = this.else) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants);
-      if (!(super.optimizeNames(names, constants) || this.else)) return;
-      this.condition = optimizeExpr(this.condition, names, constants);
+      this.else = (_a3 = this.else) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants2);
+      if (!(super.optimizeNames(names, constants2) || this.else)) return;
+      this.condition = optimizeExpr(this.condition, names, constants2);
       return this;
     }
     get names() {
@@ -25807,9 +25807,9 @@ var require_codegen = /* @__PURE__ */ __commonJSMin(((exports) => {
     render(opts) {
       return `for(${this.iteration})` + super.render(opts);
     }
-    optimizeNames(names, constants) {
-      if (!super.optimizeNames(names, constants)) return;
-      this.iteration = optimizeExpr(this.iteration, names, constants);
+    optimizeNames(names, constants2) {
+      if (!super.optimizeNames(names, constants2)) return;
+      this.iteration = optimizeExpr(this.iteration, names, constants2);
       return this;
     }
     get names() {
@@ -25844,9 +25844,9 @@ var require_codegen = /* @__PURE__ */ __commonJSMin(((exports) => {
     render(opts) {
       return `for(${this.varKind} ${this.name} ${this.loop} ${this.iterable})` + super.render(opts);
     }
-    optimizeNames(names, constants) {
-      if (!super.optimizeNames(names, constants)) return;
-      this.iterable = optimizeExpr(this.iterable, names, constants);
+    optimizeNames(names, constants2) {
+      if (!super.optimizeNames(names, constants2)) return;
+      this.iterable = optimizeExpr(this.iterable, names, constants2);
       return this;
     }
     get names() {
@@ -25885,11 +25885,11 @@ var require_codegen = /* @__PURE__ */ __commonJSMin(((exports) => {
       (_b = this.finally) === null || _b === void 0 || _b.optimizeNodes();
       return this;
     }
-    optimizeNames(names, constants) {
+    optimizeNames(names, constants2) {
       var _a3, _b;
-      super.optimizeNames(names, constants);
-      (_a3 = this.catch) === null || _a3 === void 0 || _a3.optimizeNames(names, constants);
-      (_b = this.finally) === null || _b === void 0 || _b.optimizeNames(names, constants);
+      super.optimizeNames(names, constants2);
+      (_a3 = this.catch) === null || _a3 === void 0 || _a3.optimizeNames(names, constants2);
+      (_b = this.finally) === null || _b === void 0 || _b.optimizeNames(names, constants2);
       return this;
     }
     get names() {
@@ -26138,7 +26138,7 @@ var require_codegen = /* @__PURE__ */ __commonJSMin(((exports) => {
   function addExprNames(names, from) {
     return from instanceof code_1._CodeOrName ? addNames(names, from.names) : names;
   }
-  function optimizeExpr(expr, names, constants) {
+  function optimizeExpr(expr, names, constants2) {
     if (expr instanceof code_1.Name) return replaceName(expr);
     if (!canOptimize(expr)) return expr;
     return new code_1._Code(expr._items.reduce((items, c) => {
@@ -26148,13 +26148,13 @@ var require_codegen = /* @__PURE__ */ __commonJSMin(((exports) => {
       return items;
     }, []));
     function replaceName(n) {
-      const c = constants[n.str];
+      const c = constants2[n.str];
       if (c === void 0 || names[n.str] !== 1) return n;
       delete names[n.str];
       return c;
     }
     function canOptimize(e) {
-      return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names[c.str] === 1 && constants[c.str] !== void 0);
+      return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names[c.str] === 1 && constants2[c.str] !== void 0);
     }
   }
   function subtractNames(names, from) {
@@ -28296,41 +28296,41 @@ var require_fast_uri = /* @__PURE__ */ __commonJSMin(((exports, module2) => {
     schemelessOptions.skipEscape = true;
     return serialize(resolved, schemelessOptions);
   }
-  function resolveComponent(base, relative3, options, skipNormalization) {
+  function resolveComponent(base, relative4, options, skipNormalization) {
     const target = {};
     if (!skipNormalization) {
       base = parse3(serialize(base, options), options);
-      relative3 = parse3(serialize(relative3, options), options);
+      relative4 = parse3(serialize(relative4, options), options);
     }
     options = options || {};
-    if (!options.tolerant && relative3.scheme) {
-      target.scheme = relative3.scheme;
-      target.userinfo = relative3.userinfo;
-      target.host = relative3.host;
-      target.port = relative3.port;
-      target.path = removeDotSegments(relative3.path || "");
-      target.query = relative3.query;
+    if (!options.tolerant && relative4.scheme) {
+      target.scheme = relative4.scheme;
+      target.userinfo = relative4.userinfo;
+      target.host = relative4.host;
+      target.port = relative4.port;
+      target.path = removeDotSegments(relative4.path || "");
+      target.query = relative4.query;
     } else {
-      if (relative3.userinfo !== void 0 || relative3.host !== void 0 || relative3.port !== void 0) {
-        target.userinfo = relative3.userinfo;
-        target.host = relative3.host;
-        target.port = relative3.port;
-        target.path = removeDotSegments(relative3.path || "");
-        target.query = relative3.query;
+      if (relative4.userinfo !== void 0 || relative4.host !== void 0 || relative4.port !== void 0) {
+        target.userinfo = relative4.userinfo;
+        target.host = relative4.host;
+        target.port = relative4.port;
+        target.path = removeDotSegments(relative4.path || "");
+        target.query = relative4.query;
       } else {
-        if (!relative3.path) {
+        if (!relative4.path) {
           target.path = base.path;
-          if (relative3.query !== void 0) target.query = relative3.query;
+          if (relative4.query !== void 0) target.query = relative4.query;
           else target.query = base.query;
         } else {
-          if (relative3.path[0] === "/") target.path = removeDotSegments(relative3.path);
+          if (relative4.path[0] === "/") target.path = removeDotSegments(relative4.path);
           else {
-            if ((base.userinfo !== void 0 || base.host !== void 0 || base.port !== void 0) && !base.path) target.path = "/" + relative3.path;
-            else if (!base.path) target.path = relative3.path;
-            else target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative3.path;
+            if ((base.userinfo !== void 0 || base.host !== void 0 || base.port !== void 0) && !base.path) target.path = "/" + relative4.path;
+            else if (!base.path) target.path = relative4.path;
+            else target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative4.path;
             target.path = removeDotSegments(target.path);
           }
-          target.query = relative3.query;
+          target.query = relative4.query;
         }
         target.userinfo = base.userinfo;
         target.host = base.host;
@@ -28338,7 +28338,7 @@ var require_fast_uri = /* @__PURE__ */ __commonJSMin(((exports, module2) => {
       }
       target.scheme = base.scheme;
     }
-    target.fragment = relative3.fragment;
+    target.fragment = relative4.fragment;
     return target;
   }
   function equal(uriA, uriB, options) {
@@ -33917,8 +33917,8 @@ function isRecord2(value) {
 function readZcodeProjects(dbPath = zcodeProjectDbPath()) {
   let info2;
   try {
-    const stat3 = statSync(dbPath);
-    info2 = { mtimeMs: stat3.mtimeMs, size: stat3.size };
+    const stat2 = statSync(dbPath);
+    info2 = { mtimeMs: stat2.mtimeMs, size: stat2.size };
   } catch {
     return [];
   }
@@ -34053,11 +34053,14 @@ ${resolved.roots.join("\n")}`;
 // src/mcp/hooks.ts
 var SYMBOL_PROMPT_TRIGGERS = /(定义|在哪(声明|定义|实现|用到)|谁(调用|使用|引用|实现|继承)|调用(链|关系|者|树|图|栈)|被谁调用|引用|实现类|子类|父类|继承|符号|跳转|大纲|函数结构|类结构|依赖关系|\b(definition|defined|declare[ds]?|where is|who calls?|callers?|callee|call[- ]?(chain|graph|hierarch|tree|stack)|references?|usages?|us(es|ed by)|implements|extends|subclass|inherit|symbol|outline|go to)\b)/i;
 var DOC_PROMPT_TRIGGERS = /(文档|需求|prd|readme|规范|设计稿|设计文档|说明文档|方案文档|需求文档|研发文档|接口文档|wiki|\b(docs?|documentation|requirements?|specs?|design[- ]docs?|readme)\b)/i;
-var TOOL_POINTER = "Query the index before grep, Read or Explore: search_symbol finds declarations (then analyze_calls / find_references for calls and usages), search_docs searches Markdown and plain-text docs, get_file_structure gives a file's line ranges so you Read only those. For exploration, prefer the code-index-explorer subagent (it can call code-index tools itself) over Explore; if you dispatch Explore, locate the relevant files with the index first and pass concrete paths and line ranges in the prompt (Explore child sessions cannot call code-index tools).";
+var FLOW_PROMPT_TRIGGERS = /(?:执行|处理|业务|调用|审核|审批|运行)(?:的)?(?:流程|链路)|(?:梳理|分析|追踪|解释|看看|了解)[^。！？\n]{1,60}(?:链路|流程)|[\p{L}\d]{2}(?:如何|怎么|怎样)(?:执行|处理|流转|运行)(?:的|起来|[?？。！]|$)|\b(?:execution flow|trace the flow|call path)\b/iu;
+var TOOL_POINTER = "Use search_symbol for definitions, shallow analyze_calls for flows, read_symbol for key methods, search_text for literals and search_docs for docs. If delegating, pass concrete paths and line ranges, known evidence and one open question. code-index-explorer is optional. Explore child sessions cannot call code-index tools.";
 var INDEX_EXPLORER_AGENT_NAME = "code-index-explorer";
 var INDEX_EXPLORER_AGENT_CANONICAL_NAME = "zcode-code-index:code-index-explorer";
 var INDEX_TOOL_NAMES = /* @__PURE__ */ new Set([
   "search_symbol",
+  "read_symbol",
+  "search_text",
   "get_file_structure",
   "get_symbol_at",
   "find_references",
@@ -34077,21 +34080,12 @@ var MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 var SUBAGENT_GUIDANCE_MARKER = "[code-index subagent guidance]";
 var SUBAGENT_INDEX_GUIDANCE = [
   SUBAGENT_GUIDANCE_MARKER,
-  "This workspace has a code-index MCP server. Before broad grep/Explore, use it for symbol, reference, call-chain and documentation questions:",
-  "- search_symbol / get_symbol_at: find definitions and resolve names",
-  "- get_file_structure: outline a file (or document headings) before reading",
-  "- find_references / analyze_calls: usages and call hierarchy",
-  "- search_docs: keyword/section search in Markdown/plain-text docs",
-  "- search_file: git-aware filename search",
-  "- index_status: check progress; every result has an `index` block (partial/stale)",
-  'Fall back to grep/Read only when the index cannot answer (locals, string literals, unsupported files) or a tool returns state "disabled". Verify key conclusions with Read.'
-].join("\n");
+  "For code questions, reuse evidence. If available, try search_symbol, shallow analyze_calls or find_references, then read_symbol only for key methods. Use search_text for literals, search_docs for docs. Stop on disabled. Cite file:line and gaps."
+].join(" ");
 var EXPLORE_GUIDANCE_MARKER = "[code-index explore guidance]";
 var EXPLORE_GUIDANCE = [
   EXPLORE_GUIDANCE_MARKER,
-  "Paths in this prompt are repo-root relative: start from them instead of surveying the repo, and don't look for code-index tools (this session has none).",
-  "Read only the line ranges you need (offset/limit) and locate in long files with `grep -n` first; keep command output short (`| head`, `grep -n`, no `-A/-C` dumps).",
-  "Report compactly: bullet findings with file:line, no code dumps."
+  "Reuse the supplied evidence. Read only the line ranges needed for the main path. Avoid consecutive slices and long command output. Report file:line and gaps."
 ].join(" ");
 async function runHook(kind, streams, env = process.env) {
   try {
@@ -34112,9 +34106,10 @@ async function runHook(kind, streams, env = process.env) {
     } else if (!disabled) {
       const prompt = typeof payload?.prompt === "string" ? payload.prompt : "";
       if (prompt) {
-        const symbols = SYMBOL_PROMPT_TRIGGERS.test(prompt);
+        const flow = FLOW_PROMPT_TRIGGERS.test(prompt.replace(new RegExp("(?<=\\p{Script=Han})[ \\t]+(?=\\p{Script=Han})", "gu"), ""));
+        const symbols = SYMBOL_PROMPT_TRIGGERS.test(prompt) || flow;
         const docs = DOC_PROMPT_TRIGGERS.test(prompt);
-        context = symbols || docs ? promptContext(project, dataDir, symbols, docs) : void 0;
+        context = symbols || docs ? promptContext(project, dataDir, symbols, docs, flow) : void 0;
       }
     }
     if (!context) return;
@@ -34194,22 +34189,20 @@ function indexReady(project, dataDir) {
   return Boolean(dataDir && existsSync(join5(dataDir, "projects", project.indexKey, "index.sqlite")));
 }
 function sessionContext(project, dataDir) {
-  const ready = indexReady(project, dataDir);
-  const state = ready ? "The workspace code index is available (refreshing incrementally in the background; call index_status if unsure)." : "The workspace is being indexed in the background right now (first run on this project); index tools answer with partial results until filesPending reaches 0.";
+  const state = indexReady(project, dataDir) ? "Workspace index is available." : "Index building, results may be partial.";
   return `[code-index] ${state} ${TOOL_POINTER}`;
 }
-function promptContext(project, dataDir, symbols, docs) {
-  const ready = indexReady(project, dataDir);
-  const parts2 = [];
-  if (symbols) {
-    const how = ready ? "Start with analyze_calls for call chains (incoming = who calls it, outgoing = what it calls), find_references for usages, search_symbol / get_symbol_at for definitions." : "The index for this workspace is still being built; query index_status first, then use analyze_calls / find_references / search_symbol once filesPending is low.";
-    parts2.push(`This question is about symbols or call relationships. ${how}`);
+function promptContext(project, dataDir, symbols, docs, flow) {
+  const parts2 = ["[code-index]"];
+  if (!indexReady(project, dataDir)) parts2.push("Index building, check partial results.");
+  if (flow) {
+    parts2.push("Reuse evidence. Locate the entry with search_symbol or search_text, trace the main path with analyze_calls (outgoing, depth 1, maxNodes 12). Verify key methods with read_symbol. Cite file:line and gaps.");
+  } else if (symbols) {
+    parts2.push("Use search_symbol for definitions, find_references for usages, shallow analyze_calls for calls. Verify with read_symbol.");
   }
-  if (docs) {
-    const how = ready ? "Start with search_docs to find matching documentation sections (heading paths, line numbers, snippets); use get_file_structure for a document's heading outline." : "The index for this workspace is still being built; query index_status first, then use search_docs once filesPending is low (call it now if you cannot wait: results are marked partial).";
-    parts2.push(`This question is about documentation content (requirements, design docs, PRDs, READMEs). ${how}`);
-  }
-  return `[code-index] ${parts2.join(" ")} Fall back to grep only when the index has no answer. To delegate exploration, prefer the code-index-explorer subagent (it has code-index tools); when delegating to Explore (no code-index tools), locate the files with the index first and pass concrete paths/line ranges (Explore child sessions cannot call code-index tools).`;
+  if (docs) parts2.push("Use search_docs for sections and lines.");
+  parts2.push("If delegating, share evidence and scope only the missing step.");
+  return parts2.join(" ");
 }
 function isIndexTool(toolName) {
   const base = toolName.startsWith("mcp__") ? toolName.slice(toolName.lastIndexOf("__") + 2) : toolName;
@@ -34297,10 +34290,10 @@ function findResponseRecord(value) {
 }
 function broadReminder(broad, phase, largeResult, indexCalls) {
   const what = broad.kind === "explore" ? "Explore dispatch" : `${broad.label} search`;
-  const withoutIndex = indexCalls === 0 ? "without using the workspace index in this session" : "without querying the code index since your last index query";
-  const intro = phase === "post" ? `[code-index] That broad ${what}${largeResult ? " touched many files" : ""} ran ${withoutIndex}.` : `[code-index] You are about to run a broad ${what} ${withoutIndex}.`;
-  const exploreNote = broad.kind === "explore" ? " Prefer the code-index-explorer subagent over Explore (it can call code-index tools itself). If you dispatch Explore, locate the relevant files and line ranges with the code index first, then pass them in the prompt (Explore child sessions cannot call code-index tools)." : "";
-  return `${intro}${exploreNote} Prefer the code-index tools first: search_symbol / get_symbol_at for definitions, find_references for usages, analyze_calls for call chains, search_docs for Markdown/plain-text documentation, search_file for git-aware filename globs. Results carry an \`index\` block (partial/stale). Fall back to grep/Read only when the index cannot answer (locals, string literals, unsupported files) or tools return state "disabled".`;
+  const when = indexCalls ? "since your last index query" : "before an index query";
+  const note = broad.kind === "explore" ? " Explore child sessions cannot call code-index tools. Pass known ranges." : "";
+  const action = phase === "post" && largeResult ? " touched many files" : "";
+  return `[code-index] A broad ${what}${action} ${when}. Try search_symbol, find_references, shallow analyze_calls, read_symbol, search_text or search_docs as relevant.${note}`;
 }
 function readSessionId(payload, env, cwd) {
   const fromPayload = typeof payload.session_id === "string" ? payload.session_id.trim() : "";
@@ -34459,7 +34452,7 @@ async function readJson(stdin) {
 }
 
 // src/mcp/runtime.ts
-import { join as join12 } from "node:path";
+import { join as join13 } from "node:path";
 
 // src/index/control.ts
 import { readFileSync as readFileSync4, rmSync as rmSync3 } from "node:fs";
@@ -34508,7 +34501,7 @@ function deleteIndexFiles(projectDir) {
 // src/index/pipeline.ts
 import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync6, rmSync as rmSync4, statSync as statSync4, unlinkSync as unlinkSync2, writeSync } from "node:fs";
 import { mkdir as mkdir2 } from "node:fs/promises";
-import { basename, dirname as dirname7, isAbsolute as isAbsolute3, join as join11 } from "node:path";
+import { basename, dirname as dirname7, isAbsolute as isAbsolute4, join as join12 } from "node:path";
 
 // src/extract/runtime.ts
 import { existsSync as existsSync2 } from "node:fs";
@@ -37140,13 +37133,13 @@ var Module2 = (() => {
       }
     };
     var ___heap_base = 78224;
-    var alignMemory = /* @__PURE__ */ __name((size, alignment) => Math.ceil(size / alignment) * alignment, "alignMemory");
-    var getMemory = /* @__PURE__ */ __name((size) => {
+    var alignMemory = /* @__PURE__ */ __name((size2, alignment) => Math.ceil(size2 / alignment) * alignment, "alignMemory");
+    var getMemory = /* @__PURE__ */ __name((size2) => {
       if (runtimeInitialized) {
-        return _calloc(size, 1);
+        return _calloc(size2, 1);
       }
       var ret = ___heap_base;
-      var end = ret + alignMemory(size, 16);
+      var end = ret + alignMemory(size2, 16);
       ___heap_base = end;
       GOT["__heap_base"].value = end;
       return ret;
@@ -37754,9 +37747,9 @@ var Module2 = (() => {
       // casing all heap size related code to treat 0 specially.
       2147483648
     ), "getHeapMax");
-    var growMemory = /* @__PURE__ */ __name((size) => {
+    var growMemory = /* @__PURE__ */ __name((size2) => {
       var b = wasmMemory.buffer;
-      var pages = (size - b.byteLength + 65535) / 65536 | 0;
+      var pages = (size2 - b.byteLength + 65535) / 65536 | 0;
       try {
         wasmMemory.grow(pages);
         updateMemoryViews();
@@ -37941,9 +37934,9 @@ var Module2 = (() => {
     var stringToUTF8 = /* @__PURE__ */ __name((str, outPtr, maxBytesToWrite) => stringToUTF8Array(str, HEAPU8, outPtr, maxBytesToWrite), "stringToUTF8");
     var stackAlloc = /* @__PURE__ */ __name((sz) => __emscripten_stack_alloc(sz), "stackAlloc");
     var stringToUTF8OnStack = /* @__PURE__ */ __name((str) => {
-      var size = lengthBytesUTF8(str) + 1;
-      var ret = stackAlloc(size);
-      stringToUTF8(str, ret, size);
+      var size2 = lengthBytesUTF8(str) + 1;
+      var ret = stackAlloc(size2);
+      stringToUTF8(str, ret, size2);
       return ret;
     }, "stringToUTF8OnStack");
     var AsciiToString = /* @__PURE__ */ __name((ptr) => {
@@ -39214,6 +39207,18 @@ var TYPE_KINDS = /* @__PURE__ */ new Map([
 var JAVA_MODIFIERS = /* @__PURE__ */ new Set(["static", "abstract", "final", "public", "protected", "private"]);
 var NON_VALUE_KINDS = /* @__PURE__ */ new Set(["method", "constructor", "property", "field", "variable"]);
 var HERITAGE_TYPE_NODES = /* @__PURE__ */ new Set(["type_identifier", "generic_type", "scoped_type_identifier", "annotated_type"]);
+var LOCAL_SCOPES = /* @__PURE__ */ new Set([
+  "method_declaration",
+  "constructor_declaration",
+  "compact_constructor_declaration",
+  "lambda_expression",
+  "block",
+  "constructor_body",
+  "for_statement",
+  "enhanced_for_statement",
+  "catch_clause",
+  "try_with_resources_statement"
+]);
 var JavaExtractor = class {
   constructor(source) {
     this.source = source;
@@ -39226,6 +39231,7 @@ var JavaExtractor = class {
   importedLocals = /* @__PURE__ */ new Set();
   /** Names bound by parameters or function-local declarations somewhere in the file. */
   localNames = /* @__PURE__ */ new Set();
+  scopes = [];
   /** > 0 inside a method/constructor/initializer body. */
   functionDepth = 0;
   /** > 0 inside an anonymous class body (object creation or enum constant body). */
@@ -39256,6 +39262,12 @@ var JavaExtractor = class {
     }
   }
   visit(node2) {
+    if (!LOCAL_SCOPES.has(node2.type)) return this.visitNode(node2);
+    this.scopes.push(/* @__PURE__ */ new Map());
+    this.visitNode(node2);
+    this.scopes.pop();
+  }
+  visitNode(node2) {
     switch (node2.type) {
       case "package_declaration":
         this.visitPackage(node2);
@@ -39393,6 +39405,7 @@ var JavaExtractor = class {
     if (modifiersNode) this.visitModifiers(modifiersNode);
     const typeNode = node2.childForFieldName("type");
     if (typeNode) this.visit(typeNode);
+    const declaredType = this.declaredType(typeNode);
     const declarators = childrenByType(node2, "variable_declarator");
     if (declarators.length === 0) return;
     const signature = this.fieldSignature(node2);
@@ -39408,7 +39421,8 @@ var JavaExtractor = class {
         this.sink.open({
           name: name2,
           kind: "field",
-          range: rangeOf(declarator),
+          range: rangeOf(declarators.length === 1 ? node2 : declarator),
+          declaredType,
           signature,
           doc,
           modifiers
@@ -39493,7 +39507,8 @@ var JavaExtractor = class {
     const name2 = nameText(nameNode, this.source);
     if (name2 && nameNode) {
       const receiver = object2 ? firstLine(this.text(object2), 80) : "";
-      this.addRef(name2, "call", nameNode, receiver);
+      const local = object2?.type === "identifier" ? this.scopes.findLast((scope) => scope.has(receiver)) : void 0;
+      this.addRef(name2, "call", nameNode, receiver, local?.get(receiver));
     }
     if (object2) this.visit(object2);
     const typeArguments = node2.childForFieldName("type_arguments");
@@ -39634,11 +39649,11 @@ var JavaExtractor = class {
     const parameters = node2.childForFieldName("parameters");
     if (parameters) {
       if (parameters.type === "identifier") {
-        this.localNames.add(this.text(parameters));
+        this.bindLocal(this.text(parameters));
       } else if (parameters.type === "inferred_parameters") {
         for (let i2 = 0; i2 < parameters.namedChildCount; i2++) {
           const child = parameters.namedChild(i2);
-          if (child?.type === "identifier") this.localNames.add(this.text(child));
+          if (child?.type === "identifier") this.bindLocal(this.text(child));
         }
       } else {
         this.visit(parameters);
@@ -39651,37 +39666,45 @@ var JavaExtractor = class {
       this.functionDepth--;
     }
   }
+  declaredType(node2) {
+    const type = node2 && this.typeInfo(node2);
+    return type && !type.receiver.endsWith("…") ? [type.receiver, type.name].filter(Boolean).join(".") : void 0;
+  }
+  bindLocal(name2, node2) {
+    this.localNames.add(name2);
+    this.scopes.at(-1)?.set(name2, node2 ? this.declaredType(node2.childForFieldName("type")) ?? "" : "");
+  }
   visitLocalVariableDeclaration(node2) {
     for (const declarator of childrenByType(node2, "variable_declarator")) {
       const name2 = nameText(declarator.childForFieldName("name"), this.source);
-      if (name2) this.localNames.add(name2);
+      if (name2) this.bindLocal(name2, node2);
     }
     this.visitChildren(node2);
   }
   visitFormalParameter(node2) {
     const name2 = nameText(node2.childForFieldName("name"), this.source);
-    if (name2) this.localNames.add(name2);
+    if (name2) this.bindLocal(name2, node2);
     this.visitChildren(node2);
   }
   visitSpreadParameter(node2) {
     const declarator = childrenByType(node2, "variable_declarator")[0];
     const name2 = nameText(declarator?.childForFieldName("name"), this.source);
-    if (name2) this.localNames.add(name2);
+    if (name2) this.bindLocal(name2);
     this.visitChildren(node2);
   }
   visitCatchParameter(node2) {
     const name2 = nameText(node2.childForFieldName("name"), this.source);
-    if (name2) this.localNames.add(name2);
+    if (name2) this.bindLocal(name2);
     this.visitChildren(node2);
   }
   visitEnhancedFor(node2) {
     const name2 = nameText(node2.childForFieldName("name"), this.source);
-    if (name2) this.localNames.add(name2);
+    if (name2) this.bindLocal(name2, node2);
     this.visitChildren(node2);
   }
   visitResource(node2) {
     const name2 = nameText(node2.childForFieldName("name"), this.source);
-    if (name2) this.localNames.add(name2);
+    if (name2) this.bindLocal(name2, node2);
     this.visitChildren(node2);
   }
   visitInstanceof(node2) {
@@ -39718,8 +39741,8 @@ var JavaExtractor = class {
     const dot = qualified.lastIndexOf(".");
     return dot >= 0 ? qualified.slice(dot + 1) : qualified;
   }
-  addRef(name2, kind, node2, receiver = "") {
-    this.refs.push({ name: name2, kind, range: rangeOf(node2), receiver, container: this.sink.container });
+  addRef(name2, kind, node2, receiver = "", localReceiverType) {
+    this.refs.push({ name: name2, kind, range: rangeOf(node2), receiver, container: this.sink.container, localReceiverType });
   }
   doc(node2) {
     return docCommentAbove(node2, this.source);
@@ -41555,7 +41578,7 @@ function indexableLangFor(filePath) {
 
 // src/index/store.ts
 import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
-var INDEX_VERSION = "2";
+var INDEX_VERSION = "3";
 var SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
@@ -41592,6 +41615,13 @@ CREATE TABLE IF NOT EXISTS symbols (
 CREATE INDEX IF NOT EXISTS symbols_name ON symbols(name_lower, name);
 CREATE INDEX IF NOT EXISTS symbols_qualified ON symbols(qualified_name);
 CREATE INDEX IF NOT EXISTS symbols_file ON symbols(file_id, line);
+CREATE TABLE IF NOT EXISTS java_types (
+  file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  line INTEGER NOT NULL,
+  col INTEGER NOT NULL,
+  declared_type TEXT NOT NULL,
+  PRIMARY KEY (file_id, line, col)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS refs (
   id INTEGER PRIMARY KEY,
   file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
@@ -41793,6 +41823,7 @@ var IndexStore = class {
     const deleteImports = this.db.prepare("DELETE FROM imports WHERE file_id = ?");
     const deleteSections = this.db.prepare("DELETE FROM doc_sections WHERE file_id = ?");
     deleteSymbols.run(fileId);
+    this.db.prepare("DELETE FROM java_types WHERE file_id = ?").run(fileId);
     deleteRefs.run(fileId);
     deleteTypeUses.run(fileId);
     deleteImports.run(fileId);
@@ -41801,6 +41832,7 @@ var IndexStore = class {
       `INSERT INTO symbols(file_id, name, name_lower, kind, container, qualified_name, line, col, end_line, end_col, signature, doc, modifiers)
        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
+    const insertType = this.db.prepare("INSERT OR REPLACE INTO java_types(file_id, line, col, declared_type) VALUES(?, ?, ?, ?)");
     for (const symbol2 of data.symbols) {
       insertSymbol.run(
         fileId,
@@ -41817,6 +41849,7 @@ var IndexStore = class {
         symbol2.doc ?? null,
         symbol2.modifiers.join(",")
       );
+      if (symbol2.declaredType) insertType.run(fileId, symbol2.range.start.line, symbol2.range.start.column, symbol2.declaredType);
     }
     const insertRef = this.db.prepare(
       `INSERT INTO refs(file_id, name, name_lower, kind, line, col, end_line, end_col, receiver, container)
@@ -41833,6 +41866,7 @@ var IndexStore = class {
         continue;
       }
       insertedRefs++;
+      if (ref.localReceiverType !== void 0) insertType.run(fileId, ref.range.start.line, ref.range.start.column, ref.localReceiverType);
       insertRef.run(
         fileId,
         ref.name,
@@ -41848,8 +41882,14 @@ var IndexStore = class {
     }
     const insertTypeUse = this.db.prepare("INSERT INTO type_uses(file_id, name, name_lower, count) VALUES(?, ?, ?, ?)");
     for (const [nameLower, { name: name2, count }] of typeUses) insertTypeUse.run(fileId, name2, nameLower, count);
-    const insertImport = this.db.prepare("INSERT OR REPLACE INTO imports(file_id, module, items) VALUES(?, ?, ?)");
-    for (const imp of data.imports) insertImport.run(fileId, imp.module, JSON.stringify(imp.items));
+    const imported = /* @__PURE__ */ new Map();
+    for (const imp of data.imports) {
+      const items = imported.get(imp.module) ?? /* @__PURE__ */ new Set();
+      for (const item of imp.items) items.add(item);
+      imported.set(imp.module, items);
+    }
+    const insertImport = this.db.prepare("INSERT INTO imports(file_id, module, items) VALUES(?, ?, ?)");
+    for (const [module2, items] of imported) insertImport.run(fileId, module2, JSON.stringify([...items]));
     const insertSection = this.db.prepare(
       `INSERT INTO doc_sections(file_id, ordinal, level, title, title_lower, path, path_lower, line, end_line, content_start_line, content, content_lower)
        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -41951,6 +41991,14 @@ var IndexStore = class {
   }
   symbolsByQualifiedName(qualifiedName) {
     return this.mapSymbols(this.db.prepare(`${SYMBOL_SELECT} WHERE s.qualified_name = ?`).all(qualifiedName));
+  }
+  javaTypeAt(position2) {
+    return this.db.prepare("SELECT declared_type FROM java_types WHERE file_id = ? AND line = ? AND col = ?").get(position2.fileId, position2.line, position2.column)?.declared_type;
+  }
+  heritageOf(type) {
+    return this.mapRefs(this.db.prepare(
+      `${REF_SELECT} WHERE r.file_id = ? AND r.container = ? AND r.kind IN ('extends', 'implements')`
+    ).all(type.fileId, type.qualifiedName));
   }
   refsByName(nameLower, kinds) {
     if (kinds.length === 0) return [];
@@ -42081,9 +42129,9 @@ function indexStorageBytes(projectDir) {
 }
 function statEntry(path) {
   try {
-    const stat3 = statSync3(path);
-    if (stat3.size === 0) return { size: 0, mtimeMs: 0 };
-    return { size: stat3.size, mtimeMs: stat3.mtimeMs };
+    const stat2 = statSync3(path);
+    if (stat2.size === 0) return { size: 0, mtimeMs: 0 };
+    return { size: stat2.size, mtimeMs: stat2.mtimeMs };
   } catch {
     return { size: 0, mtimeMs: 0 };
   }
@@ -42109,7 +42157,7 @@ var SUMMARY_SYNC_MAX_BYTES = 64 * 1024 * 1024;
 
 // src/index/file-set.ts
 import { execFile } from "node:child_process";
-import { readdir, stat as stat2 } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { join as join9 } from "node:path";
 var DEFAULT_WALK_IGNORES = /* @__PURE__ */ new Set([
   ".git",
@@ -42158,7 +42206,7 @@ async function scanFileSet(options) {
       const path = candidates[cursor++];
       const absPath = join9(options.root, path);
       try {
-        const info2 = await stat2(absPath);
+        const info2 = await lstat(absPath);
         if (!info2.isFile()) continue;
         if (info2.size > options.maxFileSizeBytes) {
           tooLarge++;
@@ -42199,12 +42247,12 @@ async function walk(root, ignores, prefix) {
   const result = [];
   for (const entry of entries) {
     if (ignores.has(entry.name)) continue;
-    const relative3 = [...prefix, entry.name].join("/");
+    const relative4 = [...prefix, entry.name].join("/");
     if (entry.isDirectory()) {
       if (entry.name.startsWith(".") && entry.name !== ".github") continue;
       result.push(...await walk(root, ignores, [...prefix, entry.name]));
     } else if (entry.isFile()) {
-      result.push(toPosix(relative3));
+      result.push(toPosix(relative4));
     }
   }
   return result;
@@ -42212,14 +42260,64 @@ async function walk(root, ignores, prefix) {
 
 // src/index/pool.ts
 import { existsSync as existsSync4 } from "node:fs";
-import { dirname as dirname6, join as join10 } from "node:path";
+import { dirname as dirname6, join as join11 } from "node:path";
 import { availableParallelism } from "node:os";
 import { Worker } from "node:worker_threads";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/index/index-file.ts
 import { createHash as createHash3 } from "node:crypto";
-import { readFile } from "node:fs/promises";
+
+// src/index/source-file.ts
+import { constants, realpathSync } from "node:fs";
+import { lstat as lstat2, open as open2, realpath } from "node:fs/promises";
+import { isAbsolute as isAbsolute3, join as join10, relative as relative3, sep as sep2 } from "node:path";
+function canonicalRoots(roots) {
+  const result = /* @__PURE__ */ new Map();
+  for (const root of roots) {
+    try {
+      result.set(root, realpathSync.native(root));
+    } catch {
+    }
+  }
+  return result;
+}
+function expectedPath(roots, absolute) {
+  for (const [root, canonical] of roots) {
+    const path = relative3(root, absolute);
+    if (path && !isAbsolute3(path) && path !== ".." && !path.startsWith(`..${sep2}`)) return join10(canonical, path);
+  }
+  return void 0;
+}
+async function readSourceFile(path, expected, maxBytes) {
+  if (!expected) return { skipped: "unsafe" };
+  try {
+    const before = await lstat2(path);
+    if (!before.isFile() || relative3(expected, await realpath(path)) !== "") return { skipped: "unsafe" };
+    if (before.size > maxBytes) return { skipped: "tooLarge" };
+    const handle2 = await open2(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const stat2 = await handle2.stat();
+      if (!stat2.isFile() || stat2.dev !== before.dev || stat2.ino !== before.ino || stat2.size !== before.size) return { skipped: "changed" };
+      const raw = Buffer.allocUnsafe(stat2.size);
+      let offset = 0;
+      while (offset < raw.length) {
+        const { bytesRead } = await handle2.read(raw, offset, raw.length - offset, offset);
+        if (!bytesRead) return { skipped: "changed" };
+        offset += bytesRead;
+      }
+      const after = await handle2.stat();
+      if (stat2.size !== after.size || stat2.mtimeMs !== after.mtimeMs || stat2.ctimeMs !== after.ctimeMs) return { skipped: "changed" };
+      return { raw };
+    } finally {
+      await handle2.close();
+    }
+  } catch {
+    return { skipped: "unavailable" };
+  }
+}
+
+// src/index/index-file.ts
 var MAX_PARSE_BYTES = 20 * 1024 * 1024;
 var extractors = new Map(EXTRACTORS.map((extractor) => [extractor.lang, extractor]));
 var runtime;
@@ -42234,7 +42332,13 @@ async function indexFiles(files, engineFactory = engine) {
   for (const file2 of files) {
     const started = performance.now();
     try {
-      const raw = await readFile(file2.absPath);
+      const read = await readSourceFile(file2.absPath, file2.expectedPath ?? file2.absPath, Math.min(file2.maxBytes ?? MAX_PARSE_BYTES, MAX_PARSE_BYTES));
+      if ("skipped" in read) {
+        if (read.skipped === "unavailable") throw new Error("File unavailable during indexing");
+        results.push({ fileId: file2.fileId, path: file2.absPath, outcome: "skipped", bytes: 0, elapsedMs: 0 });
+        continue;
+      }
+      const { raw } = read;
       const bytes = raw.byteLength;
       if (bytes > MAX_PARSE_BYTES || looksBinary(raw)) {
         results.push({ fileId: file2.fileId, path: file2.absPath, outcome: "skipped", bytes, elapsedMs: 0 });
@@ -42291,9 +42395,9 @@ function describe3(error62) {
 // src/index/pool.ts
 var MAX_RESPAWNS = 100;
 var WorkerPool = class _WorkerPool {
-  constructor(workerPath, size, log) {
+  constructor(workerPath, size2, log) {
     this.workerPath = workerPath;
-    this.size = size;
+    this.size = size2;
     this.log = log;
   }
   workerPath;
@@ -42310,7 +42414,7 @@ var WorkerPool = class _WorkerPool {
     return Math.max(1, Math.min(8, availableParallelism() - 1));
   }
   static workerPathBeside(metaUrl) {
-    return join10(dirname6(fileURLToPath2(metaUrl)), "index-worker.mjs");
+    return join11(dirname6(fileURLToPath2(metaUrl)), "index-worker.mjs");
   }
   get inline() {
     return this.mode === "inline";
@@ -42463,6 +42567,8 @@ var IndexPipeline = class _IndexPipeline {
   store;
   root;
   roots;
+  canonical;
+  listed = /* @__PURE__ */ new Set();
   multiRoot;
   labelRoots;
   lockPath;
@@ -42488,6 +42594,7 @@ var IndexPipeline = class _IndexPipeline {
   constructor(options) {
     this.root = normalizeRoot(options.root);
     this.roots = uniqueRoots([this.root, ...options.extraRoots ?? []]);
+    this.canonical = canonicalRoots(this.roots);
     this.multiRoot = this.roots.length > 1;
     this.labelRoots = buildLabelRoots(this.roots);
     this.lockPath = options.lockPath;
@@ -42572,8 +42679,25 @@ var IndexPipeline = class _IndexPipeline {
   }
   /** Every file the last scan listed (indexed or not), for file search; empty before the first scan. */
   listFiles() {
-    if (!this.scan) return [];
-    return [...this.scan.files.map((file2) => file2.path), ...this.scan.others].sort();
+    return [...this.listed].sort();
+  }
+  /** Stored keys from the most recent scan only, including unindexed text formats. */
+  async readListedFile(stored, remainingBytes = this.maxFileSizeBytes) {
+    if (this.closed) throw new Error("Project index closed during source query.");
+    if (!this.listed.has(stored)) return { skipped: "unsafe" };
+    const path = this.absolutePathOf(stored);
+    return readSourceFile(path, expectedPath(this.canonical, path), Math.min(this.maxFileSizeBytes, remainingBytes));
+  }
+  get fileSizeLimit() {
+    return this.maxFileSizeBytes;
+  }
+  /** Validate user-supplied paths before expanding filters or resolving file labels. */
+  isProjectPath(input2) {
+    const path = input2.trim();
+    if (!path || path.includes("\0") || path.split(/[\\/]/).includes("..")) return false;
+    if (!isAbsolutePath2(path)) return !/^[a-z]:/i.test(path);
+    const absolute = normalizeRoot(path);
+    return this.canonical.has(absolute) || !!expectedPath(this.canonical, absolute);
   }
   /** Every source folder this pipeline covers, primary first. */
   get rootPaths() {
@@ -42600,8 +42724,8 @@ var IndexPipeline = class _IndexPipeline {
     if (!this.multiRoot) return toProjectPath(this.root, withoutDot).replace(/^\.\//, "");
     const segments = toPosix(withoutDot).split("/");
     const labelRoot = this.labelRoots.get(labelKey(segments[0] ?? ""));
-    if (labelRoot) return toPosix(join11(labelRoot, ...segments.slice(1)));
-    return toPosix(join11(this.root, ...segments));
+    if (labelRoot) return toPosix(join12(labelRoot, ...segments.slice(1)));
+    return toPosix(join12(this.root, ...segments));
   }
   /** Expands a `paths` filter into stored-key prefixes (relative filters apply to every source folder). */
   expandPathPrefixes(paths) {
@@ -42621,25 +42745,29 @@ var IndexPipeline = class _IndexPipeline {
       const segments = toPosix(trimmed).split("/");
       const labelRoot = this.labelRoots.get(labelKey(segments[0] ?? ""));
       if (labelRoot) {
-        result.push(toPosix(join11(labelRoot, ...segments.slice(1))).replace(/\/+$/, ""));
+        result.push(toPosix(join12(labelRoot, ...segments.slice(1))).replace(/\/+$/, ""));
         continue;
       }
-      for (const root of this.roots) result.push(toPosix(join11(root, ...segments)).replace(/\/+$/, ""));
+      for (const root of this.roots) result.push(toPosix(join12(root, ...segments)).replace(/\/+$/, ""));
     }
     return result;
   }
   absolutePathOf(stored) {
     if (this.multiRoot || isAbsolutePath2(stored)) return stored;
-    return join11(this.root, stored);
+    return join12(this.root, stored);
   }
   /** Paths the next queries depend on jump the indexing queue; their stamps are checked right away. */
-  prioritize(paths) {
+  prioritize(paths, force = false) {
     const changed = [];
     for (const path of paths) {
-      const relative3 = this.normalizeFilePath(path);
-      if (!relative3) continue;
-      if (!this.priority.includes(relative3)) this.priority.push(relative3);
-      const entry = this.changedOnDisk(relative3);
+      const relative4 = this.normalizeFilePath(path);
+      if (!relative4) continue;
+      if (!this.listed.has(relative4)) {
+        this.scheduleScan();
+        continue;
+      }
+      if (!this.priority.includes(relative4)) this.priority.push(relative4);
+      const entry = this.changedOnDisk(relative4, force);
       if (entry) changed.push(entry);
     }
     if (changed.length > 0) {
@@ -42660,10 +42788,10 @@ var IndexPipeline = class _IndexPipeline {
     this.scheduleIndexing();
   }
   /** The file's scan data and stored stamp when it is new or its size/mtime differ from the stamp. */
-  changedOnDisk(relative3) {
-    const lang = indexableLangFor(relative3);
+  changedOnDisk(relative4, force) {
+    const lang = indexableLangFor(relative4);
     if (!lang) return void 0;
-    const absPath = this.absolutePathOf(relative3);
+    const absPath = this.absolutePathOf(relative4);
     let info2;
     try {
       info2 = statSync4(absPath);
@@ -42671,10 +42799,10 @@ var IndexPipeline = class _IndexPipeline {
       return void 0;
     }
     if (!info2.isFile() || info2.size > this.maxFileSizeBytes) return void 0;
-    const stamp = this.store.fileStamp(relative3);
+    const stamp = this.store.fileStamp(relative4);
     const mtimeMs = Math.trunc(info2.mtimeMs);
-    if (stamp && stamp.lang === lang && stamp.size === info2.size && stamp.mtimeMs === mtimeMs) return void 0;
-    return { file: { path: relative3, absPath, lang, size: info2.size, mtimeMs }, stamp };
+    if (!force && stamp && stamp.lang === lang && stamp.size === info2.size && stamp.mtimeMs === mtimeMs) return void 0;
+    return { file: { path: relative4, absPath, lang, size: info2.size, mtimeMs }, stamp };
   }
   /**
    * Brings the index up to date the way IDEs do before answering a query: a scan
@@ -42779,6 +42907,7 @@ var IndexPipeline = class _IndexPipeline {
     );
     const scan = mergeScans(scans, this.roots, this.multiRoot, started);
     this.scan = scan;
+    this.listed = /* @__PURE__ */ new Set([...scan.files.map((file2) => file2.path), ...scan.others]);
     this.scannedAt = Date.now();
     const stamps = this.store.fileStamps();
     const removed = [];
@@ -42861,7 +42990,11 @@ var IndexPipeline = class _IndexPipeline {
       const submit = () => {
         const batch = batches[next++];
         if (!batch) return;
-        const task = batch.map((file2) => ({ fileId: file2.fileId, absPath: this.absolutePathOf(file2.path), lang: file2.lang }));
+        const task = batch.map((file2) => {
+          const absPath = this.absolutePathOf(file2.path);
+          const expected = this.listed.has(file2.path) && expectedPath(this.canonical, absPath);
+          return { fileId: file2.fileId, absPath, lang: file2.lang, expectedPath: expected || "", maxBytes: this.maxFileSizeBytes };
+        });
         const promise2 = this.pool.run(task).then((result) => {
           timing.ipcMs += result.ipcMs ?? 0;
           const appliedAt = performance.now();
@@ -43008,9 +43141,9 @@ function isAlive(pid) {
     return error62.code === "EPERM";
   }
 }
-function chunk(items, size) {
+function chunk(items, size2) {
   const result = [];
-  for (let index = 0; index < items.length; index += size) result.push(items.slice(index, index + size));
+  for (let index = 0; index < items.length; index += size2) result.push(items.slice(index, index + size2));
   return result;
 }
 function add(a, b) {
@@ -43023,7 +43156,7 @@ function describe5(error62) {
   return error62 instanceof Error ? error62.message : String(error62);
 }
 function isAbsolutePath2(path) {
-  return isAbsolute3(path) || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+  return isAbsolute4(path) || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
 }
 function labelKey(name2) {
   return process.platform === "win32" ? name2.toLowerCase() : name2;
@@ -43072,7 +43205,7 @@ function mergeScans(scans, roots, multiRoot, started) {
       files.push({ ...file2, path: stored });
     }
     for (const other of result.others) {
-      const stored = multiRoot ? toPosix(join11(root, other)) : other;
+      const stored = multiRoot ? toPosix(join12(root, other)) : other;
       if (seenFiles.has(stored) || seenOthers.has(stored)) continue;
       seenOthers.add(stored);
       others.push(stored);
@@ -43107,7 +43240,7 @@ var ProjectRuntime = class {
   handledControlId = null;
   /** Directory holding this project's index (changes if ZCode project roots/primary change). */
   get projectDir() {
-    return join12(this.dataDir, "projects", this.resolution.indexKey);
+    return join13(this.dataDir, "projects", this.resolution.indexKey);
   }
   get projectResolution() {
     return this.resolution;
@@ -43190,12 +43323,12 @@ var ProjectRuntime = class {
   openPipeline(resolved) {
     if (this.pipeline) return Promise.resolve(this.pipeline);
     if (this.opening) return this.opening;
-    const projectDir = join12(this.dataDir, "projects", resolved.indexKey);
+    const projectDir = join13(this.dataDir, "projects", resolved.indexKey);
     const primary = normalizeRoot(resolved.primaryRoot ?? this.root);
     const extraRoots = resolved.roots.map((entry) => normalizeRoot(entry)).filter((entry) => entry !== primary);
     const signature = projectIndexSignature(resolved);
-    const storePath = join12(projectDir, "index.sqlite");
-    const lockPath = join12(projectDir, "index.lock");
+    const storePath = join13(projectDir, "index.sqlite");
+    const lockPath = join13(projectDir, "index.lock");
     this.opening = IndexPipeline.open({ root: primary, extraRoots, storePath, lockPath, log: this.log }).then((pipeline) => {
       this.pipeline = pipeline;
       this.pipelineConfig = signature;
@@ -43224,7 +43357,7 @@ var ProjectRuntime = class {
     }
   }
   async applyControl(resolved) {
-    const projectDir = join12(this.dataDir, "projects", resolved.indexKey);
+    const projectDir = join13(this.dataDir, "projects", resolved.indexKey);
     const command = readControlCommand(projectDir);
     if (!command || command.id === this.handledControlId) return;
     this.log.info("applying index control request", { id: command.id, action: command.action });
@@ -43403,6 +43536,134 @@ function clipSnippet(line, termsLower) {
 
 // src/query/resolve.ts
 import { dirname as dirname8, posix } from "node:path";
+
+// src/query/java.ts
+var TYPES = /* @__PURE__ */ new Set(["class", "interface", "enum", "record", "annotation"]);
+var IDENTIFIER2 = /^[\p{L}_$][\p{L}\p{N}_$]*$/u;
+var JavaLookup = class {
+  constructor(store, context) {
+    this.store = store;
+    this.context = context;
+  }
+  store;
+  context;
+  symbols = /* @__PURE__ */ new Map();
+  parents = /* @__PURE__ */ new Map();
+  named(name2) {
+    let rows = this.symbols.get(name2);
+    if (!rows) {
+      rows = this.store.symbolsByQualifiedName(name2);
+      this.symbols.set(name2, rows);
+    }
+    return rows;
+  }
+  /** Resolve at the declaration site. An explicit import shadows unrelated local names even when external. */
+  type(name2, owner) {
+    const ctx = this.context(owner.fileId);
+    const types = (qualified) => this.named(qualified).filter((s) => TYPES.has(s.kind) && this.context(s.fileId).lang === "java");
+    const unique = (rows) => rows.length === 1 ? rows[0] : void 0;
+    const first = name2.split(".")[0];
+    if (name2.includes(".") && /^[a-z]/.test(first)) return unique(types(name2));
+    const inner = types(`${owner.qualifiedName}.${name2}`);
+    if (inner.length) return unique(inner);
+    const imports = ctx.imports.filter((i2) => i2.items.includes(first));
+    if (imports.length) return unique(imports.flatMap((i2) => types(`${i2.module}.${name2}`)));
+    const local = types(ctx.package ? `${ctx.package}.${name2}` : name2);
+    if (local.length) return unique(local);
+    return unique(ctx.imports.filter((i2) => i2.items.includes("*")).flatMap((i2) => types(`${i2.module}.${name2}`)));
+  }
+  bases(owner) {
+    const cached2 = this.parents.get(owner.id);
+    if (cached2) return cached2;
+    const parents = [];
+    for (const ref of this.store.heritageOf(owner)) {
+      const type = this.type([ref.receiver, ref.name].filter(Boolean).join("."), owner);
+      if (type) parents.push(type);
+    }
+    this.parents.set(owner.id, parents);
+    return parents;
+  }
+  /** Nearest declarations win. Bound work even on cyclic or malformed input. */
+  members(owner, name2, kind, superOnly = false) {
+    const visited = /* @__PURE__ */ new Set();
+    let level = superOnly ? this.bases(owner).filter((type) => type.kind === "class") : [owner];
+    while (level.length && visited.size < 64) {
+      const next = [];
+      const found = [];
+      for (const type of level) {
+        if (visited.has(type.id)) continue;
+        if (visited.size >= 64) return [];
+        visited.add(type.id);
+        for (const s of this.named(`${type.qualifiedName}.${name2}`)) {
+          if (s.kind !== kind || s.fileId !== type.fileId) continue;
+          if (owner.id !== type.id && s.modifiers.includes("private")) continue;
+          found.push(s);
+        }
+        if (!found.length) next.push(...this.bases(type));
+      }
+      if (found.length) return found;
+      level = next;
+    }
+    return [];
+  }
+  /** Empty means no defensible target. Undefined lets the caller show weak, untyped guesses. */
+  resolve(ref) {
+    const ctx = this.context(ref.fileId);
+    let scope = ref.container;
+    let owner;
+    while (scope && scope !== ctx.package) {
+      owner = this.named(scope).find((s) => s.fileId === ref.fileId && TYPES.has(s.kind));
+      if (owner) break;
+      scope = scope.slice(0, Math.max(0, scope.lastIndexOf(".")));
+    }
+    if (!owner) return [];
+    if (ref.kind === "extends" || ref.kind === "implements") {
+      const candidate = this.type([ref.receiver, ref.name].filter(Boolean).join("."), owner);
+      return candidate ? [{ candidate, score: 12, confidence: "high" }] : [];
+    }
+    const receiver = ref.receiver.trim();
+    let target = owner;
+    let staticOnly = false;
+    if (receiver && receiver !== "this" && receiver !== "super") {
+      const fieldName = receiver.replace(/^this\s*\.\s*/, "");
+      const local = receiver === fieldName && IDENTIFIER2.test(receiver) ? this.store.javaTypeAt(ref) : void 0;
+      const fields = local === void 0 && IDENTIFIER2.test(fieldName) ? this.members(owner, fieldName, "field") : [];
+      let type;
+      if (local !== void 0) {
+        if (!local) return void 0;
+        type = this.type(local, owner);
+      } else if (fields.length) {
+        if (fields.length !== 1) return [];
+        const field = fields[0];
+        const declared = this.store.javaTypeAt(field);
+        const declaringType = this.named(field.container).find((s) => s.fileId === field.fileId && TYPES.has(s.kind));
+        if (!declared || !declaringType) return [];
+        type = this.type(declared, declaringType);
+      } else {
+        const created = /^new\s+([\w$.]+)(?:<[^>]*>)?\s*\([^()]*\)$/.exec(receiver);
+        if (created) type = this.type(created[1], owner);
+        else if (/^(?:[\w$]+\.)*[A-Z][\w$]*$/.test(receiver)) {
+          type = this.type(receiver, owner);
+          staticOnly = true;
+        } else return void 0;
+      }
+      if (!type) return [];
+      target = type;
+    }
+    let methods = this.members(target, ref.name, "method", receiver === "super");
+    if (staticOnly) methods = methods.filter((s) => s.modifiers.includes("static"));
+    if (!receiver && !methods.length) {
+      methods = ctx.imports.filter((i2) => i2.items.includes(ref.name) || i2.items.includes("*")).flatMap((i2) => this.named(`${i2.module}.${ref.name}`)).filter((s) => s.kind === "method" && s.modifiers.includes("static"));
+    }
+    return methods.map((candidate) => ({
+      candidate,
+      score: 12,
+      confidence: methods.length > 1 ? "low" : candidate.container === target.qualifiedName ? "high" : "medium"
+    }));
+  }
+};
+
+// src/query/resolve.ts
 var CALLABLE = /* @__PURE__ */ new Set(["function", "method", "constructor"]);
 var TYPE_LIKE = /* @__PURE__ */ new Set(["class", "interface", "struct", "record", "enum", "annotation", "trait", "type", "type_alias", "namespace", "object"]);
 var VALUE_LIKE = /* @__PURE__ */ new Set(["variable", "constant", "property", "field", "function", "class", "enum", "object", "struct", "record", "interface"]);
@@ -43414,12 +43675,12 @@ function locateSymbol(store, locator) {
   if (locator.id !== void 0) {
     const byId = store.symbolById(locator.id);
     candidates = byId ? [byId] : [];
-  } else if (locator.file && locator.line !== void 0 && locator.name) {
+  } else if (locator.file && locator.line !== void 0) {
     const file2 = store.fileByPath(locator.file);
-    const wanted = locator.name.toLowerCase();
+    const wanted = locator.name?.toLowerCase();
     const line = locator.line;
-    const inPosition = file2 ? store.symbolsInFile(file2.id).filter((symbol2) => symbol2.name.toLowerCase() === wanted && rangeCovers(symbol2, line)) : [];
-    candidates = inPosition.length > 0 ? inPosition : store.symbolsByNameLower(wanted);
+    const column = locator.column;
+    candidates = file2 ? store.symbolsInFile(file2.id).filter((symbol2) => (!wanted || symbol2.name.toLowerCase() === wanted) && rangeCovers(symbol2, line) && (column === void 0 || (symbol2.line !== line || column >= symbol2.column) && (symbol2.endLine !== line || column < symbol2.endColumn))) : [];
   } else if (locator.name) {
     candidates = store.symbolsByNameLower(locator.name.toLowerCase());
   } else {
@@ -43428,11 +43689,15 @@ function locateSymbol(store, locator) {
   if (locator.kind) candidates = candidates.filter((symbol2) => symbol2.kind === locator.kind);
   if (locator.file) {
     const file2 = locator.file;
-    candidates = candidates.filter((symbol2) => symbol2.file === file2 || sameStem(symbol2.file, file2));
+    candidates = candidates.filter((symbol2) => symbol2.file === file2 || !posix.extname(file2) && sameStem(symbol2.file, file2));
   }
   if (locator.container) {
     const wanted = locator.container.toLowerCase();
     candidates = candidates.filter((symbol2) => matchesContainer(symbol2, wanted));
+  }
+  if (locator.file && locator.line !== void 0 && !locator.name) {
+    const containers = new Set(candidates.map((symbol2) => symbol2.container));
+    candidates = candidates.filter((outer) => !containers.has(outer.qualifiedName));
   }
   return candidates.map((symbol2) => ({ symbol: symbol2, score: rankScore(symbol2, locator) })).sort((a, b) => b.score - a.score || a.symbol.qualifiedName.localeCompare(b.symbol.qualifiedName)).map((entry) => entry.symbol);
 }
@@ -43485,13 +43750,21 @@ function kindsForSymbol(kind) {
   return ["value", "call"];
 }
 function resolveRef2(store, ref, context, cache2) {
+  const javaCall = ref.kind === "call" && context.lang === "java";
+  if (javaCall || context.lang === "java" && (ref.kind === "extends" || ref.kind === "implements")) {
+    context.java ??= new JavaLookup(store, (id) => id === context.fileId ? context : contextFor(store, id, cache2));
+    const result = context.java.resolve(ref);
+    if (result) return result;
+  }
   const kinds = kindsForRef(ref.kind);
   let candidates = store.symbolsByNameLower(ref.name.toLowerCase());
   if (kinds) candidates = candidates.filter((symbol2) => kinds.has(symbol2.kind));
-  const scored = candidates.map((candidate) => ({ candidate, score: scoreCandidate(store, ref, candidate, context, cache2) })).sort((a, b) => b.score - a.score || a.candidate.qualifiedName.localeCompare(b.candidate.qualifiedName));
-  return scored.map((entry, index) => ({ ...entry, confidence: confidenceAt(scored, index) }));
+  if (context.lang === "java") candidates = candidates.filter((symbol2) => symbol2.name === ref.name);
+  const scored = candidates.map((candidate) => ({ candidate, score: scoreCandidate(store, ref, candidate, context, cache2) })).filter((entry) => entry.score >= 0).sort((a, b) => b.score - a.score || a.candidate.qualifiedName.localeCompare(b.candidate.qualifiedName));
+  return scored.map((entry, index) => ({ ...entry, confidence: javaCall ? "low" : confidenceAt(scored, index) }));
 }
 function confidenceAt(scored, index) {
+  if (index > 0) return "low";
   const mine = scored[index].score;
   const rival = scored[index + 1]?.score ?? -Infinity;
   if (rival === -Infinity) return "high";
@@ -43516,7 +43789,7 @@ function visibilityScore(store, ref, candidate, context, cache2) {
   const candidateContext = contextFor(store, candidate.fileId, cache2);
   const sameFile = candidate.fileId === ref.fileId;
   if (context.lang === "java" || context.lang === "kotlin") {
-    if (context.package !== "" && context.package === candidateContext.package) return sameFile ? 0 : 3;
+    if (context.package === candidateContext.package && (context.package !== "" || context.lang === candidateContext.lang)) return sameFile ? 0 : 3;
     const typeName = topTypeName(candidate, candidateContext.package);
     const imported = context.imports.some(
       (imp) => imp.items.includes(typeName) || imp.items.includes("*") && (imp.module === candidateContext.package || imp.module.endsWith(`.${typeName}`))
@@ -43636,7 +43909,7 @@ function enclosingSymbol(store, fileId, container, line) {
 }
 function callTree(store, root, direction, options = {}) {
   const depth = Math.min(options.depth ?? 2, 5);
-  const maxNodes = Math.min(options.maxNodes ?? 200, 1e3);
+  const maxNodes = Math.max(1, Math.min(Math.trunc(options.maxNodes ?? 200), 1e3));
   const maxChildren = Math.min(options.maxChildren ?? 25, 100);
   const contexts = /* @__PURE__ */ new Map();
   let nodes = 1;
@@ -43648,6 +43921,7 @@ function callTree(store, root, direction, options = {}) {
     const addEdge = (key, target, fileLevel, via) => {
       const edge = edges.get(key) ?? { target, fileLevel, via: [] };
       if (edge.via.length < 3) edge.via.push(via);
+      else truncated = true;
       edges.set(key, edge);
     };
     if (direction === "incoming") {
@@ -43656,7 +43930,7 @@ function callTree(store, root, direction, options = {}) {
       for (const reference of found.references) {
         if (reference.confidence === "low") continue;
         const caller = enclosingSymbol(store, reference.fileId, reference.container, reference.line);
-        const via = { file: reference.file, line: reference.line, kind: reference.kind, receiver: reference.receiver };
+        const via = { file: reference.file, line: reference.line, kind: reference.kind, receiver: reference.receiver, confidence: reference.confidence };
         if (caller) addEdge(String(caller.id), caller, void 0, via);
         else addEdge(`${reference.fileId}:file`, null, reference.file, via);
       }
@@ -43666,27 +43940,24 @@ function callTree(store, root, direction, options = {}) {
         const resolutions = resolveRef2(store, ref, contextFor(store, ref.fileId, contexts), contexts);
         const best = resolutions[0];
         if (!best || best.score < 0) continue;
-        const targets = best.confidence === "high" ? [best.candidate] : resolutions.slice(0, 2).map((entry) => entry.candidate);
-        for (const target of targets) addEdge(String(target.id), target, void 0, { file: ref.file, line: ref.line, kind: ref.kind, receiver: ref.receiver });
+        const targets = best.confidence === "high" ? [best] : resolutions.filter((entry) => entry.score >= 0 && entry.score >= best.score - 1);
+        if (targets.length > 2) truncated = true;
+        for (const { candidate, confidence } of targets.slice(0, 2)) {
+          addEdge(String(candidate.id), candidate, void 0, { file: ref.file, line: ref.line, kind: ref.kind, receiver: ref.receiver, confidence });
+        }
       }
     }
-    const ordered = [...edges.entries()].sort((a, b) => orderKey(a[1]).localeCompare(orderKey(b[1])));
-    for (const [, edge] of ordered) {
-      if (node2.children.length >= maxChildren) {
+    const ordered = [...edges.values()].sort((a, b) => orderKey(a).localeCompare(orderKey(b)));
+    for (const edge of ordered) {
+      if (nodes >= maxNodes || node2.children.length >= maxChildren) {
         truncated = true;
         break;
       }
-      if (!edge.target) {
-        nodes++;
-        node2.children.push({ symbol: null, file: edge.fileLevel, via: edge.via, children: [] });
-        continue;
-      }
-      if (ancestors.has(edge.target.id) || nodes >= maxNodes) {
-        truncated ||= nodes >= maxNodes;
-        node2.children.push({ symbol: edge.target, via: edge.via, children: [] });
-        continue;
-      }
       nodes++;
+      if (!edge.target || ancestors.has(edge.target.id)) {
+        node2.children.push({ symbol: edge.target, file: edge.fileLevel, via: edge.via, children: [] });
+        continue;
+      }
       const child = expand(edge.target, level + 1, /* @__PURE__ */ new Set([...ancestors, edge.target.id]));
       child.via = edge.via;
       node2.children.push(child);
@@ -43697,6 +43968,203 @@ function callTree(store, root, direction, options = {}) {
 }
 function orderKey(edge) {
   return `${edge.via[0]?.file ?? ""}:${String(edge.via[0]?.line ?? 0).padStart(7, "0")}`;
+}
+
+// src/query/source.ts
+import { isUtf8 } from "node:buffer";
+import { createHash as createHash4 } from "node:crypto";
+var size = (value) => JSON.stringify(value).length;
+var tooSmall = { truncated: true, error: "Metadata exceeds maxChars. Increase the budget or narrow the query." };
+function decode3(raw) {
+  if (raw.includes(0) || !isUtf8(raw)) return void 0;
+  return raw.toString("utf8").replace(/^\uFEFF/, "");
+}
+function position(s) {
+  return { name: s.name, kind: s.kind, container: s.container, file: s.file, line: s.line, column: s.column, endLine: s.endLine, endColumn: s.endColumn };
+}
+function lineStart(text, line) {
+  let offset = 0;
+  for (let i2 = 1; i2 < line; i2++) {
+    offset = text.indexOf("\n", offset) + 1;
+    if (!offset) return -1;
+  }
+  return offset;
+}
+async function readDeclaration(pipeline, index, locator, maxLines, maxChars) {
+  const find = () => locateSymbol(pipeline.store, locator).filter(
+    (s) => (!locator.file || s.file === locator.file) && (!locator.container || ("." + s.container.toLowerCase()).endsWith("." + locator.container.toLowerCase()))
+  );
+  const matches = find();
+  const symbol2 = matches[0];
+  if (!symbol2 || matches.length > 1) {
+    const candidates = matches.slice(0, 8).map((s) => ({ ...position(s), signature: s.signature }));
+    const result2 = {
+      index,
+      candidates,
+      total: matches.length,
+      truncated: candidates.length < matches.length,
+      error: symbol2 ? "Ambiguous declaration. Specify container, kind or file + line and column." : "No matching declaration in the index."
+    };
+    while (candidates.length && size(result2) > maxChars) {
+      candidates.pop();
+      result2.truncated = true;
+    }
+    return size(result2) <= maxChars ? result2 : tooSmall;
+  }
+  const fail = (error62) => {
+    const result2 = { index, error: error62 };
+    return size(result2) <= maxChars ? result2 : tooSmall;
+  };
+  const stamp = pipeline.store.fileStamp(symbol2.file);
+  if (!stamp?.contentHash || stamp.status !== "indexed" || stamp.id !== symbol2.fileId) {
+    return fail("Declaration not current. Check index_status and retry after indexing.");
+  }
+  const read = await pipeline.readListedFile(symbol2.file);
+  if ("skipped" in read) return fail("Cannot read project file (" + read.skipped + ").");
+  const text = decode3(read.raw);
+  if (text === void 0) return fail("Binary or invalid UTF-8 file.");
+  const hash2 = createHash4("sha1").update(read.raw).digest("hex");
+  const current = pipeline.store.fileStamp(symbol2.file);
+  const confirmed = find();
+  if (hash2 !== stamp.contentHash || current?.contentHash !== hash2 || current.status !== "indexed" || confirmed.length !== 1 || confirmed[0]?.id !== symbol2.id || confirmed[0]?.fileId !== symbol2.fileId || JSON.stringify(position(confirmed[0])) !== JSON.stringify(position(symbol2))) {
+    if (hash2 !== stamp.contentHash && current?.contentHash === stamp.contentHash) pipeline.prioritize([symbol2.file], true);
+    return fail("Stale declaration or changed file. Retry after indexing.");
+  }
+  const start2 = lineStart(text, symbol2.line);
+  const last = Math.min(symbol2.endLine, symbol2.line + maxLines - 1);
+  const lastStart = last === symbol2.line ? start2 : lineStart(text, last);
+  const from = start2 + symbol2.column - 1;
+  const end = last < symbol2.endLine ? text.indexOf("\n", lastStart) : lastStart + symbol2.endColumn - 1;
+  if (start2 < 0 || lastStart < 0 || end <= from || end > text.length) return fail("Invalid declaration range. Check index_status.");
+  const result = {
+    index,
+    symbol: position(symbol2),
+    startLine: symbol2.line,
+    endLine: last,
+    source: text.slice(from, Math.min(end, from + maxChars)).replace(/\r\n/g, "\n").replace(/\r$/, ""),
+    truncated: last < symbol2.endLine || end - from > maxChars
+  };
+  if (size(result) > maxChars) {
+    result.truncated = true;
+    const source = result.source;
+    let low = 0;
+    let high = source.length;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      result.source = source.slice(0, middle);
+      if (size(result) <= maxChars) low = middle;
+      else high = middle - 1;
+    }
+    result.source = source.slice(0, low).replace(/[\uD800-\uDBFF]$/, "").replace(/\n$/, "");
+  }
+  if (!result.source) return tooSmall;
+  result.endLine = symbol2.line + result.source.split("\n").length - 1;
+  return size(result) <= maxChars ? result : tooSmall;
+}
+var MAX_SCAN_FILES = 5e3;
+var MAX_SCAN_BYTES = 64 * 1024 * 1024;
+function snippet(hit, text, start2, end, context, width) {
+  const clip = (line, at = 0) => {
+    if (line.length <= width) return line;
+    hit.clipped = true;
+    const offset = Math.max(0, Math.min(at - Math.floor(width / 4), line.length - width));
+    return (offset ? "…" : "") + line.slice(offset, offset + width).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, "") + (offset + width < line.length ? "…" : "");
+  };
+  const content = (from, to) => text.slice(from, to - (text[to - 1] === "\r" ? 1 : 0));
+  hit.text = clip(content(start2, end), hit.column - 1);
+  for (let i2 = 0; i2 < context && start2 > 0; i2++) {
+    const previous = start2 < 2 ? 0 : text.lastIndexOf("\n", start2 - 2) + 1;
+    (hit.before ??= []).unshift(clip(content(previous, start2 - 1)));
+    start2 = previous;
+  }
+  for (let i2 = 0; i2 < context && end + 1 < text.length; i2++) {
+    const next = text.indexOf("\n", end + 1);
+    (hit.after ??= []).push(clip(content(end + 1, next < 0 ? text.length : next)));
+    end = next < 0 ? text.length : next;
+  }
+}
+async function scanText(pipeline, index, include, input2) {
+  const { maxChars, limit, context } = input2;
+  const extensions = input2.extensions?.map((ext) => "." + ext.replace(/^\./, "").toLowerCase());
+  const regex = new RegExp(input2.query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), input2.caseSensitive ? "gu" : "giu");
+  const matches = [];
+  const skipped = {};
+  const reasons = /* @__PURE__ */ new Set();
+  let scanned = 0;
+  let bytes = 0;
+  let used = 0;
+  const metadata2 = () => ({ index, scanned, skipped, truncated: reasons.size > 0, reasons: [...reasons] });
+  const result = () => ({ ...metadata2(), matches });
+  scan: for (const file2 of pipeline.listFiles()) {
+    if (!include(file2) || extensions?.length && !extensions.some((ext) => file2.toLowerCase().endsWith(ext))) continue;
+    if (scanned >= MAX_SCAN_FILES || bytes >= MAX_SCAN_BYTES) {
+      reasons.add("scanBudget");
+      break;
+    }
+    scanned++;
+    const remaining = MAX_SCAN_BYTES - bytes;
+    const read = await pipeline.readListedFile(file2, remaining);
+    if ("skipped" in read) {
+      if (read.skipped === "tooLarge" && remaining < pipeline.fileSizeLimit) {
+        reasons.add("scanBudget");
+        break;
+      }
+      skipped[read.skipped] = (skipped[read.skipped] ?? 0) + 1;
+      continue;
+    }
+    bytes += read.raw.length;
+    const text = decode3(read.raw);
+    if (text === void 0) {
+      skipped.binary = (skipped.binary ?? 0) + 1;
+      continue;
+    }
+    regex.lastIndex = 0;
+    let start2 = 0;
+    let line = 1;
+    for (let match = regex.exec(text); match; match = regex.exec(text)) {
+      if (matches.length >= limit) {
+        reasons.add("limit");
+        break scan;
+      }
+      for (let i2 = start2; i2 < match.index; i2++) {
+        if (text[i2] === "\n") {
+          start2 = i2 + 1;
+          line++;
+        }
+      }
+      const end = text.indexOf("\n", match.index);
+      const makeHit = (lines, width2) => {
+        const hit2 = { file: file2, line, column: match.index - start2 + 1, text: "" };
+        snippet(hit2, text, start2, end < 0 ? text.length : end, lines, width2);
+        return hit2;
+      };
+      let width = 480;
+      let hit = makeHit(context, width);
+      if (hit.clipped) reasons.add("lineClipped");
+      const fits = () => size({ ...metadata2(), matches: [] }) + used + size(hit) <= maxChars;
+      if (!fits()) {
+        reasons.add("maxChars");
+        if (context) hit = makeHit(0, width);
+        const minimum = Math.ceil(input2.query.length * 4 / 3);
+        while (!fits() && width > minimum) {
+          width = Math.max(minimum, Math.floor(width / 2));
+          hit = makeHit(0, width);
+        }
+        if (fits()) matches.push(hit);
+        break scan;
+      }
+      used += size(hit) + 1;
+      matches.push(hit);
+      if (end < 0) break;
+      regex.lastIndex = start2 = end + 1;
+      line++;
+    }
+  }
+  while (matches.length && size(result()) > maxChars) {
+    matches.pop();
+    reasons.add("maxChars");
+  }
+  return size(result()) <= maxChars ? result() : tooSmall;
 }
 
 // src/mcp/tools.ts
@@ -43895,12 +44363,31 @@ async function searchDocs(ctx, input2) {
   if (hints.length > 0) result.hint = hints.join(" ");
   return result;
 }
-function compactNode(node2) {
-  const compact = { name: node2.name, kind: node2.kind, line: node2.line, signature: node2.signature };
-  if (node2.endLine !== node2.line) compact.endLine = node2.endLine;
-  if (node2.doc) compact.doc = node2.doc;
-  if (node2.children.length > 0) compact.children = node2.children.map(compactNode);
-  return compact;
+function sourceOutline(symbols, minimal, kinds) {
+  const selected = kinds?.length ? new Set(kinds) : void 0;
+  const roots = [];
+  const parents = /* @__PURE__ */ new Map();
+  for (const symbol2 of symbols) {
+    const node2 = { name: symbol2.name, kind: symbol2.kind, line: symbol2.line };
+    if (minimal || symbol2.endLine !== symbol2.line) node2.endLine = symbol2.endLine;
+    if (!minimal) {
+      node2.signature = symbol2.signature;
+      if (symbol2.doc) node2.doc = symbol2.doc;
+    }
+    const parent = parents.get(symbol2.container);
+    if (parent) (parent.children ??= []).push(node2);
+    else roots.push(node2);
+    parents.set(symbol2.qualifiedName, node2);
+  }
+  if (!selected) return roots;
+  const keep = (node2) => {
+    if (node2.children) {
+      node2.children = node2.children.filter(keep);
+      if (!node2.children.length) delete node2.children;
+    }
+    return selected.has(node2.kind) || !!node2.children;
+  };
+  return roots.filter(keep);
 }
 function compactHeading(node2) {
   const compact = { name: node2.name, level: node2.level, line: node2.line, endLine: node2.endLine };
@@ -43932,17 +44419,6 @@ async function getFileStructure(ctx, input2) {
     return result;
   }
   const symbols = ctx.pipeline.store.symbolsInFile(row.id);
-  const roots = [];
-  const byId = /* @__PURE__ */ new Map();
-  const sorted = symbols.slice().sort((a, b) => a.line - b.line || a.column - b.column);
-  for (const symbol2 of sorted) {
-    const node2 = { name: symbol2.name, kind: symbol2.kind, line: symbol2.line, endLine: symbol2.endLine, signature: symbol2.signature, children: [] };
-    if (symbol2.doc) node2.doc = symbol2.doc;
-    byId.set(symbol2.id, node2);
-    const parent = sorted.find((candidate) => candidate.id !== symbol2.id && candidate.qualifiedName === symbol2.container);
-    if (parent) byId.get(parent.id)?.children.push(node2);
-    else roots.push(node2);
-  }
   return {
     index: indexSummary(status),
     file: file2,
@@ -43950,7 +44426,7 @@ async function getFileStructure(ctx, input2) {
     package: row.package,
     status: row.status,
     declarations: symbols.length,
-    outline: roots.map(compactNode)
+    outline: sourceOutline(symbols, input2.detail === "minimal", input2.kinds)
   };
 }
 async function getSymbolAt(ctx, input2) {
@@ -44011,8 +44487,37 @@ function locatorFrom(input2) {
   return locator;
 }
 function pickSymbol(ctx, locator) {
-  const candidates = locateSymbol(ctx.pipeline.store, locator).map((symbol2) => ({ ...symbol2, file: symbol2.file }));
-  return { chosen: candidates.length === 1 || candidates[0] ? candidates[0] : void 0, candidates: candidates.slice(0, 8) };
+  const candidates = locateSymbol(ctx.pipeline.store, locator);
+  return { chosen: candidates[0], candidates: candidates.slice(0, 8) };
+}
+async function readSymbol(ctx, input2) {
+  const locator = locatorFrom(input2);
+  if (typeof locator === "string") return { error: locator };
+  if (input2.line !== void 0 && !locator.file || input2.column !== void 0 && !input2.line) {
+    return { error: "A position requires file + line. Column is optional." };
+  }
+  if (input2.file !== void 0) {
+    if (!ctx.pipeline.isProjectPath(input2.file)) return { error: "Invalid project file path." };
+    locator.file = normalizeRelative(ctx, input2.file);
+    if (!locator.file) return { error: "Provide a file, not a project root." };
+    locator.column = input2.column;
+    ctx.pipeline.prioritize([locator.file]);
+  }
+  const status = await ctx.pipeline.ensureFresh();
+  return readDeclaration(ctx.pipeline, indexSummary(status), locator, clamp(input2.maxLines ?? 120, 1, 400), clamp(input2.maxChars ?? 8e3, 512, 24e3));
+}
+async function searchText(ctx, input2) {
+  if (!input2.query.trim() || /[\r\n]/.test(input2.query) || input2.query.length > 256) return { error: "Provide a single-line literal of 1–256 characters." };
+  if (input2.paths?.some((path) => !ctx.pipeline.isProjectPath(path))) return { error: "Invalid project path filter." };
+  const status = await ctx.pipeline.ensureFresh({ maxWaitMs: 0 });
+  const prefixes = normalizePrefixes(ctx, input2.paths);
+  const index = { ...indexSummary(status), ...status.filesTooLarge ? { filesTooLarge: status.filesTooLarge } : {} };
+  return scanText(ctx.pipeline, index, (file2) => withinPrefixes(file2, prefixes), {
+    ...input2,
+    maxChars: clamp(input2.maxChars ?? 8e3, 512, 24e3),
+    limit: clamp(input2.limit ?? 30, 1, 200),
+    context: clamp(input2.context ?? 0, 0, 5)
+  });
 }
 async function findReferences(ctx, input2) {
   const status = await ctx.pipeline.ensureFresh();
@@ -44059,20 +44564,22 @@ async function analyzeCalls(ctx, input2) {
     return { index: indexSummary(status), error: `analyze_calls needs a function, method or constructor, got ${chosen.kind} '${chosen.qualifiedName}'. Use find_references instead.`, candidates: candidates.map((symbol2) => symbolEntry(symbol2, pkgOf(symbol2.file))) };
   }
   const depth = clamp(input2.depth ?? 2, 1, 5);
-  const tree = callTree(ctx.pipeline.store, chosen, input2.direction, { depth, maxNodes: clamp(input2.maxNodes ?? 200, 10, 1e3) });
+  const tree = callTree(ctx.pipeline.store, chosen, input2.direction, { depth, maxNodes: clamp(input2.maxNodes ?? 200, 1, 1e3) });
   return {
     index: indexSummary(status),
     root: symbolDetail(chosen, pkgOf(chosen.file)),
+    ...candidates.length > 1 ? { otherDeclarations: candidates.slice(1).map((s) => symbolEntry(s, pkgOf(s.file))) } : {},
     direction: input2.direction,
     depth,
     nodes: tree.nodes,
     truncated: tree.truncated,
+    ...tree.truncated ? { hint: "Node, child, candidate or call-site limit reached. Narrow to one branch." } : {},
     tree: render(tree.root)
   };
 }
 function render(node2) {
   const rendered = {
-    via: node2.via.map((edge) => edge.receiver ? { ...edge } : { file: edge.file, line: edge.line, kind: edge.kind })
+    via: node2.via.map(({ receiver, ...edge }) => receiver ? { ...edge, receiver } : edge)
   };
   if (node2.children.length > 0) rendered.children = node2.children.map(render);
   if (node2.symbol) {
@@ -44153,7 +44660,7 @@ function clamp(value, min, max) {
 }
 
 // src/mcp/main.ts
-var VERSION = true ? "0.6.0" : "0.1.0-dev";
+var VERSION = true ? "0.7.0" : "0.1.0-dev";
 async function main() {
   const args2 = process.argv.slice(2);
   if (args2[0] === "hook") {
@@ -44170,9 +44677,9 @@ async function main() {
 }
 async function serve() {
   const root = normalizeRoot(process.env.ZCODE_PROJECT_DIR ?? process.env.CLAUDE_PROJECT_DIR ?? process.cwd());
-  const dataDir = process.env.ZCODE_PLUGIN_DATA ?? process.env.CLAUDE_PLUGIN_DATA ?? join13(homedir3(), ".zcode-code-index");
+  const dataDir = process.env.ZCODE_PLUGIN_DATA ?? process.env.CLAUDE_PLUGIN_DATA ?? join14(homedir3(), ".zcode-code-index");
   await mkdir3(dataDir, { recursive: true });
-  const log = createLogger(join13(dataDir, "logs", "index.log"), `${projectLabel(root)}`);
+  const log = createLogger(join14(dataDir, "logs", "index.log"), `${projectLabel(root)}`);
   registerProjectSync(dataDir, root);
   const runtime2 = new ProjectRuntime(root, dataDir, log);
   runtime2.startWatching();
@@ -44196,8 +44703,10 @@ async function serve() {
     try {
       const pipeline = await runtime2.pipelineForTool();
       if (!pipeline) return json2(disabledPayload());
-      return json2(await work(pipeline));
+      const result = await work(pipeline);
+      return json2(runtime2.isEnabled() ? result : disabledPayload());
     } catch (error62) {
+      if (!runtime2.isEnabled()) return json2(disabledPayload());
       log.error("tool failed", { error: describe7(error62) });
       return { isError: true, content: [{ type: "text", text: describe7(error62) }] };
     }
@@ -44205,10 +44714,45 @@ async function serve() {
   const locator = {
     name: external_exports.string().min(1).optional().describe("Declaration name, case-insensitive. Omit only when file + line are given."),
     container: external_exports.string().optional().describe("Disambiguates same-named declarations: the enclosing type or namespace, e.g. `FileBasedIndexImpl` or `com.intellij.util.indexing.FileBasedIndexImpl`."),
-    file: external_exports.string().optional().describe("Project-relative path of the declaring file, when known."),
+    file: external_exports.string().optional().describe("Declaring file path, including an absolute path returned for multi-root projects."),
     line: external_exports.number().int().positive().optional().describe("1-based line of the declaration, together with `file`."),
     kind: external_exports.string().optional().describe("Restrict to a kind: class, interface, struct, record, enum, method, function, constructor, field, property, variable, constant, ...")
   };
+  const maxChars = external_exports.number().int().min(512).max(24e3).optional().describe("Compact JSON character budget including metadata, default 8000.");
+  const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+  server.registerTool(
+    "read_symbol",
+    {
+      title: "Read Symbol Source",
+      description: "Read one verified declaration by name + optional container or file + 1-based line. Ambiguity returns candidates instead of source. Check truncated and startLine/endLine.",
+      annotations: readOnly,
+      inputSchema: {
+        ...locator,
+        column: external_exports.number().int().positive().optional().describe("1-based column with file + line for declarations on the same line."),
+        maxLines: external_exports.number().int().positive().max(400).optional().describe("Maximum source lines, default 120."),
+        maxChars
+      }
+    },
+    (input2) => guard((pipeline) => readSymbol({ pipeline, projectRoot: root }, input2))
+  );
+  server.registerTool(
+    "search_text",
+    {
+      title: "Search Project Text",
+      description: "Literal search of listed UTF-8 files including strings, config, SQL and UI files. Returns first hit per line with 1-based line/column. Up to 5000 files or 64 MiB. Check skipped, truncated and reasons. Narrow with paths or extensions.",
+      annotations: readOnly,
+      inputSchema: {
+        query: external_exports.string().min(1).max(256).describe("Single-line literal, without regex syntax."),
+        paths: external_exports.array(external_exports.string().min(1)).max(100).optional().describe("File or directory prefixes. Relative paths apply to every root."),
+        extensions: external_exports.array(external_exports.string().regex(/^\.?[\w-]+(?:\.[\w-]+)*$/)).max(64).optional().describe("File extensions, e.g. ['sql','vue','yml']."),
+        caseSensitive: external_exports.boolean().optional().describe("Default false."),
+        limit: external_exports.number().int().positive().max(200).optional().describe("Maximum matching lines, default 30."),
+        context: external_exports.number().int().min(0).max(5).optional().describe("Lines before and after each match, default 0."),
+        maxChars
+      }
+    },
+    (input2) => guard((pipeline) => searchText({ pipeline, projectRoot: root }, input2))
+  );
   server.registerTool(
     "search_symbol",
     {
@@ -44242,8 +44786,12 @@ async function serve() {
     "get_file_structure",
     {
       title: "File Outline",
-      description: "Outline of one file: every declaration with line range, nested by container, with signature and doc line; for documentation files (.md/.txt) the nested heading outline. Use instead of reading a long file just to learn what it declares, then Read only the line ranges you need.",
-      inputSchema: { file: external_exports.string().min(1).describe("Project-relative file path.") }
+      description: "Nested file outline. Prefer minimal for navigation, then read_symbol for a key method. Documents always return heading outlines.",
+      inputSchema: {
+        file: external_exports.string().min(1).describe("Path of the file."),
+        detail: external_exports.enum(["full", "minimal"]).optional().describe("Default full includes signature and doc. Minimal keeps names, kinds and line ranges."),
+        kinds: external_exports.array(external_exports.string().min(1)).optional().describe("Source kinds to retain with their containers, e.g. ['method'].")
+      }
     },
     (input2) => guard((pipeline) => getFileStructure({ pipeline, projectRoot: root }, input2))
   );
@@ -44276,12 +44824,12 @@ async function serve() {
     "analyze_calls",
     {
       title: "Call Hierarchy",
-      description: "Call hierarchy of a function or method: incoming = who calls it, outgoing = what it calls, expanded `depth` levels with call-site file:line. Use for call-chain and impact questions: resolved call sites, so same-named unrelated functions are not mixed in.",
+      description: "Static call hierarchy with file:line and confidence per call site. For workflows start with depth 1, maxNodes 12, then verify the main path with read_symbol. Unresolved calls may be missing.",
       inputSchema: {
         ...locator,
         direction: external_exports.enum(["incoming", "outgoing"]).describe("incoming: callers. outgoing: callees."),
         depth: external_exports.number().int().positive().optional().describe("Levels to expand, default 2, max 5."),
-        maxNodes: external_exports.number().int().positive().optional().describe("Node budget, default 200.")
+        maxNodes: external_exports.number().int().positive().optional().describe("Node budget including root and leaves, default 200, max 1000.")
       }
     },
     (input2) => guard((pipeline) => analyzeCalls({ pipeline, projectRoot: root }, input2))

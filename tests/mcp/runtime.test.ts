@@ -72,9 +72,9 @@ describe("ProjectRuntime per-project switch", () => {
     await pipeline!.waitUntilComplete(30_000);
     expect(existsSync(join(runtime.projectDir, "index.sqlite"))).toBe(true);
     expect(await hookOutput("session-start", project, dataDir)).toMatch(/index is available/);
-    expect(await hookOutput("prompt", project, dataDir, "谁调用了 alpha？")).toMatch(/symbols or call relationships/);
+    expect(await hookOutput("prompt", project, dataDir, "谁调用了 alpha？")).toMatch(/analyze_calls/);
     const docPrompt = await hookOutput("prompt", project, dataDir, "需求文档里的动态页签是怎么设计的？");
-    expect(docPrompt).toMatch(/documentation content/);
+    expect(docPrompt).not.toMatch(/analyze_calls/);
     expect(docPrompt).toMatch(/search_docs/);
 
     setProjectEnabledByKey(dataDir, projectKey(project), false);

@@ -1,10 +1,10 @@
 {
   "name": "zcode-code-index",
-  "version": "0.6.0",
-  "description": "Workspace code and documentation index for ZCode agents: symbol search, file outline, go-to-definition, reference lookup and call hierarchy over an incremental tree-sitter index, plus sectioned Markdown/plain-text document indexing with keyword search. Persisted per ZCode project (all of its source folders). Includes an Index Manager panel to enable/disable indexing per project and update or delete each project's index, and registers a code-index-explorer subagent (an index-backed, read-only alternative to Explore) that can call the index tools directly. Use it instead of text search and broad Explore sweeps for 'where is X defined', 'who calls X', 'what does this file declare' and keyword searches in requirements, design docs, PRDs or READMEs.",
+  "version": "0.7.0",
+  "description": "Incremental multi-root code and documentation index for ZCode. Trace calls, inspect compact outlines, read verified declarations with read_symbol and search project text, SQL, UI and configuration with search_text. Includes per-project controls, skill, hooks and an optional read-only code-index-explorer agent.",
   "description_i18n": {
-    "en": "Workspace code and documentation index for ZCode agents: symbol search, file outline, go-to-definition, reference lookup and call hierarchy over an incremental tree-sitter index, plus sectioned Markdown/plain-text document indexing with keyword search. Persisted per ZCode project (all of its source folders). Includes an Index Manager panel to enable/disable indexing per project and update or delete each project's index, and registers a code-index-explorer subagent (an index-backed, read-only alternative to Explore) that can call the index tools directly. Use it instead of text search and broad Explore sweeps for 'where is X defined', 'who calls X', 'what does this file declare' and keyword searches in requirements, design docs, PRDs or READMEs.",
-    "zh-CN": "面向 ZCode agent 的工作区代码与文档索引：按 ZCode 项目（含项目的全部源文件夹）持久化的增量 tree-sitter 索引，提供符号搜索、文件大纲、定义跳转、引用查找与调用层级，同时索引 Markdown/纯文本文档的章节与正文并支持关键词检索（search_docs）；内置「索引管理」面板，可按项目启用/关闭索引，并主动更新或删除项目的索引；还附带 code-index-explorer 子智能体（基于索引的只读子智能体，作为 Explore 的更优替代，可直接调用索引工具）。回答“X 在哪定义”“谁调用 X”“这个文件声明了什么”以及在需求、设计、PRD、README 中查关键词时，用它替代文本搜索和大范围 Explore 扫描。"
+    "en": "Incremental multi-root code and documentation index for ZCode. Trace calls, inspect compact outlines, read verified declarations with read_symbol and search project text, SQL, UI and configuration with search_text. Includes per-project controls, skill, hooks and an optional read-only code-index-explorer agent.",
+    "zh-CN": "ZCode 多源项目代码与文档索引。支持调用链分析、精简大纲、按声明读取源码（read_symbol）和跨配置、SQL、前端的文本检索（search_text）。附带项目开关、索引管理面板、skill、hooks 和可选的只读探索角色 code-index-explorer。"
   },
   "author": {
     "name": "fish001"
@@ -18,7 +18,9 @@
     "references",
     "call-hierarchy",
     "tree-sitter",
-    "code-navigation"
+    "code-navigation",
+    "read-symbol",
+    "text-search"
   ],
   "skills": "skills",
   "agents": "agents",

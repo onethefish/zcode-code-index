@@ -10,6 +10,8 @@ export interface IndexTask {
 export interface IndexTaskFile {
   fileId: number;
   absPath: string;
+  expectedPath?: string;
+  maxBytes?: number;
   lang: string;
 }
 

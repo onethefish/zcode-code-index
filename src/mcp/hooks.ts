@@ -26,9 +26,13 @@ const SYMBOL_PROMPT_TRIGGERS =
 const DOC_PROMPT_TRIGGERS =
   /(文档|需求|prd|readme|规范|设计稿|设计文档|说明文档|方案文档|需求文档|研发文档|接口文档|wiki|\b(docs?|documentation|requirements?|specs?|design[- ]docs?|readme)\b)/i;
 
+// Require a workflow noun or a question about how a subject runs. "执行 npm test" is an instruction.
+const FLOW_PROMPT_TRIGGERS =
+  /(?:执行|处理|业务|调用|审核|审批|运行)(?:的)?(?:流程|链路)|(?:梳理|分析|追踪|解释|看看|了解)[^。！？\n]{1,60}(?:链路|流程)|[\p{L}\d]{2}(?:如何|怎么|怎样)(?:执行|处理|流转|运行)(?:的|起来|[?？。！]|$)|\b(?:execution flow|trace the flow|call path)\b/iu;
+
 const TOOL_POINTER =
-  "Query the index before grep, Read or Explore: search_symbol finds declarations (then analyze_calls / find_references for calls and usages), search_docs searches Markdown and plain-text docs, get_file_structure gives a file's line ranges so you Read only those. " +
-  "For exploration, prefer the code-index-explorer subagent (it can call code-index tools itself) over Explore; if you dispatch Explore, locate the relevant files with the index first and pass concrete paths and line ranges in the prompt (Explore child sessions cannot call code-index tools).";
+  "Use search_symbol for definitions, shallow analyze_calls for flows, read_symbol for key methods, search_text for literals and search_docs for docs. " +
+  "If delegating, pass concrete paths and line ranges, known evidence and one open question. code-index-explorer is optional. Explore child sessions cannot call code-index tools.";
 
 /** The plugin's own read-only exploration subagent: bare alias and canonical plugin-qualified name. */
 export const INDEX_EXPLORER_AGENT_NAME = "code-index-explorer";
@@ -36,6 +40,8 @@ export const INDEX_EXPLORER_AGENT_CANONICAL_NAME = "zcode-code-index:code-index-
 
 const INDEX_TOOL_NAMES = new Set([
   "search_symbol",
+  "read_symbol",
+  "search_text",
   "get_file_structure",
   "get_symbol_at",
   "find_references",
@@ -60,15 +66,8 @@ const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 export const SUBAGENT_GUIDANCE_MARKER = "[code-index subagent guidance]";
 export const SUBAGENT_INDEX_GUIDANCE = [
   SUBAGENT_GUIDANCE_MARKER,
-  "This workspace has a code-index MCP server. Before broad grep/Explore, use it for symbol, reference, call-chain and documentation questions:",
-  "- search_symbol / get_symbol_at: find definitions and resolve names",
-  "- get_file_structure: outline a file (or document headings) before reading",
-  "- find_references / analyze_calls: usages and call hierarchy",
-  "- search_docs: keyword/section search in Markdown/plain-text docs",
-  "- search_file: git-aware filename search",
-  "- index_status: check progress; every result has an `index` block (partial/stale)",
-  'Fall back to grep/Read only when the index cannot answer (locals, string literals, unsupported files) or a tool returns state "disabled". Verify key conclusions with Read.',
-].join("\n");
+  "For code questions, reuse evidence. If available, try search_symbol, shallow analyze_calls or find_references, then read_symbol only for key methods. Use search_text for literals, search_docs for docs. Stop on disabled. Cite file:line and gaps.",
+].join(" ");
 
 export const EXPLORE_GUIDANCE_MARKER = "[code-index explore guidance]";
 /**
@@ -78,9 +77,7 @@ export const EXPLORE_GUIDANCE_MARKER = "[code-index explore guidance]";
  */
 export const EXPLORE_GUIDANCE = [
   EXPLORE_GUIDANCE_MARKER,
-  "Paths in this prompt are repo-root relative: start from them instead of surveying the repo, and don't look for code-index tools (this session has none).",
-  "Read only the line ranges you need (offset/limit) and locate in long files with `grep -n` first; keep command output short (`| head`, `grep -n`, no `-A/-C` dumps).",
-  "Report compactly: bullet findings with file:line, no code dumps.",
+  "Reuse the supplied evidence. Read only the line ranges needed for the main path. Avoid consecutive slices and long command output. Report file:line and gaps.",
 ].join(" ");
 
 interface ToolWatchState {
@@ -130,9 +127,10 @@ export async function runHook(
     } else if (!disabled) {
       const prompt = typeof payload?.prompt === "string" ? payload.prompt : "";
       if (prompt) {
-        const symbols = SYMBOL_PROMPT_TRIGGERS.test(prompt);
+        const flow = FLOW_PROMPT_TRIGGERS.test(prompt.replace(/(?<=\p{Script=Han})[ \t]+(?=\p{Script=Han})/gu, ""));
+        const symbols = SYMBOL_PROMPT_TRIGGERS.test(prompt) || flow;
         const docs = DOC_PROMPT_TRIGGERS.test(prompt);
-        context = symbols || docs ? promptContext(project, dataDir, symbols, docs) : undefined;
+        context = symbols || docs ? promptContext(project, dataDir, symbols, docs, flow) : undefined;
       }
     }
     if (!context) return;
@@ -236,29 +234,21 @@ function indexReady(project: ResolvedProject, dataDir: string | undefined): bool
 }
 
 function sessionContext(project: ResolvedProject, dataDir: string | undefined): string {
-  const ready = indexReady(project, dataDir);
-  const state = ready
-    ? "The workspace code index is available (refreshing incrementally in the background; call index_status if unsure)."
-    : "The workspace is being indexed in the background right now (first run on this project); index tools answer with partial results until filesPending reaches 0.";
+  const state = indexReady(project, dataDir) ? "Workspace index is available." : "Index building, results may be partial.";
   return `[code-index] ${state} ${TOOL_POINTER}`;
 }
 
-function promptContext(project: ResolvedProject, dataDir: string | undefined, symbols: boolean, docs: boolean): string {
-  const ready = indexReady(project, dataDir);
-  const parts: string[] = [];
-  if (symbols) {
-    const how = ready
-      ? "Start with analyze_calls for call chains (incoming = who calls it, outgoing = what it calls), find_references for usages, search_symbol / get_symbol_at for definitions."
-      : "The index for this workspace is still being built; query index_status first, then use analyze_calls / find_references / search_symbol once filesPending is low.";
-    parts.push(`This question is about symbols or call relationships. ${how}`);
+function promptContext(project: ResolvedProject, dataDir: string, symbols: boolean, docs: boolean, flow: boolean): string {
+  const parts = ["[code-index]"];
+  if (!indexReady(project, dataDir)) parts.push("Index building, check partial results.");
+  if (flow) {
+    parts.push("Reuse evidence. Locate the entry with search_symbol or search_text, trace the main path with analyze_calls (outgoing, depth 1, maxNodes 12). Verify key methods with read_symbol. Cite file:line and gaps.");
+  } else if (symbols) {
+    parts.push("Use search_symbol for definitions, find_references for usages, shallow analyze_calls for calls. Verify with read_symbol.");
   }
-  if (docs) {
-    const how = ready
-      ? "Start with search_docs to find matching documentation sections (heading paths, line numbers, snippets); use get_file_structure for a document's heading outline."
-      : "The index for this workspace is still being built; query index_status first, then use search_docs once filesPending is low (call it now if you cannot wait: results are marked partial).";
-    parts.push(`This question is about documentation content (requirements, design docs, PRDs, READMEs). ${how}`);
-  }
-  return `[code-index] ${parts.join(" ")} Fall back to grep only when the index has no answer. To delegate exploration, prefer the code-index-explorer subagent (it has code-index tools); when delegating to Explore (no code-index tools), locate the files with the index first and pass concrete paths/line ranges (Explore child sessions cannot call code-index tools).`;
+  if (docs) parts.push("Use search_docs for sections and lines.");
+  parts.push("If delegating, share evidence and scope only the missing step.");
+  return parts.join(" ");
 }
 
 function isIndexTool(toolName: string): boolean {
@@ -361,23 +351,10 @@ function findResponseRecord(value: unknown): Record<string, unknown> | undefined
 
 function broadReminder(broad: BroadTool, phase: "pre" | "post", largeResult: boolean, indexCalls: number): string {
   const what = broad.kind === "explore" ? "Explore dispatch" : `${broad.label} search`;
-  const withoutIndex =
-    indexCalls === 0
-      ? "without using the workspace index in this session"
-      : "without querying the code index since your last index query";
-  const intro =
-    phase === "post"
-      ? `[code-index] That broad ${what}${largeResult ? " touched many files" : ""} ran ${withoutIndex}.`
-      : `[code-index] You are about to run a broad ${what} ${withoutIndex}.`;
-  const exploreNote =
-    broad.kind === "explore"
-      ? " Prefer the code-index-explorer subagent over Explore (it can call code-index tools itself). If you dispatch Explore, locate the relevant files and line ranges with the code index first, then pass them in the prompt (Explore child sessions cannot call code-index tools)."
-      : "";
-  return (
-    `${intro}${exploreNote} Prefer the code-index tools first: search_symbol / get_symbol_at for definitions, find_references for usages, ` +
-    "analyze_calls for call chains, search_docs for Markdown/plain-text documentation, search_file for git-aware filename globs. " +
-    'Results carry an `index` block (partial/stale). Fall back to grep/Read only when the index cannot answer (locals, string literals, unsupported files) or tools return state "disabled".'
-  );
+  const when = indexCalls ? "since your last index query" : "before an index query";
+  const note = broad.kind === "explore" ? " Explore child sessions cannot call code-index tools. Pass known ranges." : "";
+  const action = phase === "post" && largeResult ? " touched many files" : "";
+  return `[code-index] A broad ${what}${action} ${when}. Try search_symbol, find_references, shallow analyze_calls, read_symbol, search_text or search_docs as relevant.${note}`;
 }
 
 function readSessionId(payload: Record<string, unknown>, env: NodeJS.ProcessEnv, cwd: string): string {

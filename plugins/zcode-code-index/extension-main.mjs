@@ -1,11 +1,11 @@
 import { createRequire as __zcodeCreateRequire } from 'node:module'; const require = __zcodeCreateRequire(import.meta.url);
 
 // src/extension/main.ts
-import { join as join12 } from "node:path";
+import { join as join13 } from "node:path";
 
 // src/admin/service.ts
 import { readdirSync, statSync as statSync4 } from "node:fs";
-import { basename as basename2, join as join11 } from "node:path";
+import { basename as basename2, join as join12 } from "node:path";
 import { Worker as Worker2 } from "node:worker_threads";
 
 // src/config/project-settings.ts
@@ -187,7 +187,7 @@ function deleteIndexFiles(projectDir) {
 // src/index/pipeline.ts
 import { closeSync, openSync, readFileSync as readFileSync4, rmSync as rmSync3, statSync as statSync2, unlinkSync, writeSync } from "node:fs";
 import { mkdir as mkdir2 } from "node:fs/promises";
-import { basename, dirname as dirname6, isAbsolute as isAbsolute2, join as join8 } from "node:path";
+import { basename, dirname as dirname6, isAbsolute as isAbsolute3, join as join9 } from "node:path";
 
 // src/extract/runtime.ts
 import { existsSync } from "node:fs";
@@ -4893,6 +4893,18 @@ var TYPE_KINDS = /* @__PURE__ */ new Map([
 var JAVA_MODIFIERS = /* @__PURE__ */ new Set(["static", "abstract", "final", "public", "protected", "private"]);
 var NON_VALUE_KINDS = /* @__PURE__ */ new Set(["method", "constructor", "property", "field", "variable"]);
 var HERITAGE_TYPE_NODES = /* @__PURE__ */ new Set(["type_identifier", "generic_type", "scoped_type_identifier", "annotated_type"]);
+var LOCAL_SCOPES = /* @__PURE__ */ new Set([
+  "method_declaration",
+  "constructor_declaration",
+  "compact_constructor_declaration",
+  "lambda_expression",
+  "block",
+  "constructor_body",
+  "for_statement",
+  "enhanced_for_statement",
+  "catch_clause",
+  "try_with_resources_statement"
+]);
 var JavaExtractor = class {
   constructor(source) {
     this.source = source;
@@ -4905,6 +4917,7 @@ var JavaExtractor = class {
   importedLocals = /* @__PURE__ */ new Set();
   /** Names bound by parameters or function-local declarations somewhere in the file. */
   localNames = /* @__PURE__ */ new Set();
+  scopes = [];
   /** > 0 inside a method/constructor/initializer body. */
   functionDepth = 0;
   /** > 0 inside an anonymous class body (object creation or enum constant body). */
@@ -4935,6 +4948,12 @@ var JavaExtractor = class {
     }
   }
   visit(node) {
+    if (!LOCAL_SCOPES.has(node.type)) return this.visitNode(node);
+    this.scopes.push(/* @__PURE__ */ new Map());
+    this.visitNode(node);
+    this.scopes.pop();
+  }
+  visitNode(node) {
     switch (node.type) {
       case "package_declaration":
         this.visitPackage(node);
@@ -5072,6 +5091,7 @@ var JavaExtractor = class {
     if (modifiersNode) this.visitModifiers(modifiersNode);
     const typeNode = node.childForFieldName("type");
     if (typeNode) this.visit(typeNode);
+    const declaredType = this.declaredType(typeNode);
     const declarators = childrenByType(node, "variable_declarator");
     if (declarators.length === 0) return;
     const signature = this.fieldSignature(node);
@@ -5087,7 +5107,8 @@ var JavaExtractor = class {
         this.sink.open({
           name: name2,
           kind: "field",
-          range: rangeOf(declarator),
+          range: rangeOf(declarators.length === 1 ? node : declarator),
+          declaredType,
           signature,
           doc,
           modifiers
@@ -5172,7 +5193,8 @@ var JavaExtractor = class {
     const name2 = nameText(nameNode, this.source);
     if (name2 && nameNode) {
       const receiver = object ? firstLine(this.text(object), 80) : "";
-      this.addRef(name2, "call", nameNode, receiver);
+      const local = object?.type === "identifier" ? this.scopes.findLast((scope) => scope.has(receiver)) : void 0;
+      this.addRef(name2, "call", nameNode, receiver, local?.get(receiver));
     }
     if (object) this.visit(object);
     const typeArguments = node.childForFieldName("type_arguments");
@@ -5313,11 +5335,11 @@ var JavaExtractor = class {
     const parameters = node.childForFieldName("parameters");
     if (parameters) {
       if (parameters.type === "identifier") {
-        this.localNames.add(this.text(parameters));
+        this.bindLocal(this.text(parameters));
       } else if (parameters.type === "inferred_parameters") {
         for (let i2 = 0; i2 < parameters.namedChildCount; i2++) {
           const child = parameters.namedChild(i2);
-          if (child?.type === "identifier") this.localNames.add(this.text(child));
+          if (child?.type === "identifier") this.bindLocal(this.text(child));
         }
       } else {
         this.visit(parameters);
@@ -5330,37 +5352,45 @@ var JavaExtractor = class {
       this.functionDepth--;
     }
   }
+  declaredType(node) {
+    const type = node && this.typeInfo(node);
+    return type && !type.receiver.endsWith("…") ? [type.receiver, type.name].filter(Boolean).join(".") : void 0;
+  }
+  bindLocal(name2, node) {
+    this.localNames.add(name2);
+    this.scopes.at(-1)?.set(name2, node ? this.declaredType(node.childForFieldName("type")) ?? "" : "");
+  }
   visitLocalVariableDeclaration(node) {
     for (const declarator of childrenByType(node, "variable_declarator")) {
       const name2 = nameText(declarator.childForFieldName("name"), this.source);
-      if (name2) this.localNames.add(name2);
+      if (name2) this.bindLocal(name2, node);
     }
     this.visitChildren(node);
   }
   visitFormalParameter(node) {
     const name2 = nameText(node.childForFieldName("name"), this.source);
-    if (name2) this.localNames.add(name2);
+    if (name2) this.bindLocal(name2, node);
     this.visitChildren(node);
   }
   visitSpreadParameter(node) {
     const declarator = childrenByType(node, "variable_declarator")[0];
     const name2 = nameText(declarator?.childForFieldName("name"), this.source);
-    if (name2) this.localNames.add(name2);
+    if (name2) this.bindLocal(name2);
     this.visitChildren(node);
   }
   visitCatchParameter(node) {
     const name2 = nameText(node.childForFieldName("name"), this.source);
-    if (name2) this.localNames.add(name2);
+    if (name2) this.bindLocal(name2);
     this.visitChildren(node);
   }
   visitEnhancedFor(node) {
     const name2 = nameText(node.childForFieldName("name"), this.source);
-    if (name2) this.localNames.add(name2);
+    if (name2) this.bindLocal(name2, node);
     this.visitChildren(node);
   }
   visitResource(node) {
     const name2 = nameText(node.childForFieldName("name"), this.source);
-    if (name2) this.localNames.add(name2);
+    if (name2) this.bindLocal(name2, node);
     this.visitChildren(node);
   }
   visitInstanceof(node) {
@@ -5397,8 +5427,8 @@ var JavaExtractor = class {
     const dot = qualified.lastIndexOf(".");
     return dot >= 0 ? qualified.slice(dot + 1) : qualified;
   }
-  addRef(name2, kind, node, receiver = "") {
-    this.refs.push({ name: name2, kind, range: rangeOf(node), receiver, container: this.sink.container });
+  addRef(name2, kind, node, receiver = "", localReceiverType) {
+    this.refs.push({ name: name2, kind, range: rangeOf(node), receiver, container: this.sink.container, localReceiverType });
   }
   doc(node) {
     return docCommentAbove(node, this.source);
@@ -7234,7 +7264,7 @@ function indexableLangFor(filePath) {
 
 // src/index/store.ts
 import { DatabaseSync } from "node:sqlite";
-var INDEX_VERSION = "2";
+var INDEX_VERSION = "3";
 var SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
@@ -7271,6 +7301,13 @@ CREATE TABLE IF NOT EXISTS symbols (
 CREATE INDEX IF NOT EXISTS symbols_name ON symbols(name_lower, name);
 CREATE INDEX IF NOT EXISTS symbols_qualified ON symbols(qualified_name);
 CREATE INDEX IF NOT EXISTS symbols_file ON symbols(file_id, line);
+CREATE TABLE IF NOT EXISTS java_types (
+  file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  line INTEGER NOT NULL,
+  col INTEGER NOT NULL,
+  declared_type TEXT NOT NULL,
+  PRIMARY KEY (file_id, line, col)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS refs (
   id INTEGER PRIMARY KEY,
   file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
@@ -7472,6 +7509,7 @@ var IndexStore = class {
     const deleteImports = this.db.prepare("DELETE FROM imports WHERE file_id = ?");
     const deleteSections = this.db.prepare("DELETE FROM doc_sections WHERE file_id = ?");
     deleteSymbols.run(fileId);
+    this.db.prepare("DELETE FROM java_types WHERE file_id = ?").run(fileId);
     deleteRefs.run(fileId);
     deleteTypeUses.run(fileId);
     deleteImports.run(fileId);
@@ -7480,6 +7518,7 @@ var IndexStore = class {
       `INSERT INTO symbols(file_id, name, name_lower, kind, container, qualified_name, line, col, end_line, end_col, signature, doc, modifiers)
        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
+    const insertType = this.db.prepare("INSERT OR REPLACE INTO java_types(file_id, line, col, declared_type) VALUES(?, ?, ?, ?)");
     for (const symbol of data.symbols) {
       insertSymbol.run(
         fileId,
@@ -7496,6 +7535,7 @@ var IndexStore = class {
         symbol.doc ?? null,
         symbol.modifiers.join(",")
       );
+      if (symbol.declaredType) insertType.run(fileId, symbol.range.start.line, symbol.range.start.column, symbol.declaredType);
     }
     const insertRef = this.db.prepare(
       `INSERT INTO refs(file_id, name, name_lower, kind, line, col, end_line, end_col, receiver, container)
@@ -7512,6 +7552,7 @@ var IndexStore = class {
         continue;
       }
       insertedRefs++;
+      if (ref.localReceiverType !== void 0) insertType.run(fileId, ref.range.start.line, ref.range.start.column, ref.localReceiverType);
       insertRef.run(
         fileId,
         ref.name,
@@ -7527,8 +7568,14 @@ var IndexStore = class {
     }
     const insertTypeUse = this.db.prepare("INSERT INTO type_uses(file_id, name, name_lower, count) VALUES(?, ?, ?, ?)");
     for (const [nameLower, { name: name2, count }] of typeUses) insertTypeUse.run(fileId, name2, nameLower, count);
-    const insertImport = this.db.prepare("INSERT OR REPLACE INTO imports(file_id, module, items) VALUES(?, ?, ?)");
-    for (const imp of data.imports) insertImport.run(fileId, imp.module, JSON.stringify(imp.items));
+    const imported = /* @__PURE__ */ new Map();
+    for (const imp of data.imports) {
+      const items = imported.get(imp.module) ?? /* @__PURE__ */ new Set();
+      for (const item of imp.items) items.add(item);
+      imported.set(imp.module, items);
+    }
+    const insertImport = this.db.prepare("INSERT INTO imports(file_id, module, items) VALUES(?, ?, ?)");
+    for (const [module2, items] of imported) insertImport.run(fileId, module2, JSON.stringify([...items]));
     const insertSection = this.db.prepare(
       `INSERT INTO doc_sections(file_id, ordinal, level, title, title_lower, path, path_lower, line, end_line, content_start_line, content, content_lower)
        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -7630,6 +7677,14 @@ var IndexStore = class {
   }
   symbolsByQualifiedName(qualifiedName) {
     return this.mapSymbols(this.db.prepare(`${SYMBOL_SELECT} WHERE s.qualified_name = ?`).all(qualifiedName));
+  }
+  javaTypeAt(position) {
+    return this.db.prepare("SELECT declared_type FROM java_types WHERE file_id = ? AND line = ? AND col = ?").get(position.fileId, position.line, position.column)?.declared_type;
+  }
+  heritageOf(type) {
+    return this.mapRefs(this.db.prepare(
+      `${REF_SELECT} WHERE r.file_id = ? AND r.container = ? AND r.kind IN ('extends', 'implements')`
+    ).all(type.fileId, type.qualifiedName));
   }
   refsByName(nameLower, kinds) {
     if (kinds.length === 0) return [];
@@ -7780,9 +7835,9 @@ function emptySummary(exists) {
 }
 function statEntry(path) {
   try {
-    const stat3 = statSync(path);
-    if (stat3.size === 0) return { size: 0, mtimeMs: 0 };
-    return { size: stat3.size, mtimeMs: stat3.mtimeMs };
+    const stat2 = statSync(path);
+    if (stat2.size === 0) return { size: 0, mtimeMs: 0 };
+    return { size: stat2.size, mtimeMs: stat2.mtimeMs };
   } catch {
     return { size: 0, mtimeMs: 0 };
   }
@@ -7917,7 +7972,7 @@ function describe(error) {
 
 // src/index/file-set.ts
 import { execFile } from "node:child_process";
-import { readdir, stat } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { join as join6 } from "node:path";
 var DEFAULT_WALK_IGNORES = /* @__PURE__ */ new Set([
   ".git",
@@ -7966,7 +8021,7 @@ async function scanFileSet(options) {
       const path = candidates[cursor++];
       const absPath = join6(options.root, path);
       try {
-        const info2 = await stat(absPath);
+        const info2 = await lstat(absPath);
         if (!info2.isFile()) continue;
         if (info2.size > options.maxFileSizeBytes) {
           tooLarge++;
@@ -8007,12 +8062,12 @@ async function walk(root, ignores, prefix) {
   const result = [];
   for (const entry of entries) {
     if (ignores.has(entry.name)) continue;
-    const relative2 = [...prefix, entry.name].join("/");
+    const relative3 = [...prefix, entry.name].join("/");
     if (entry.isDirectory()) {
       if (entry.name.startsWith(".") && entry.name !== ".github") continue;
       result.push(...await walk(root, ignores, [...prefix, entry.name]));
     } else if (entry.isFile()) {
-      result.push(toPosix(relative2));
+      result.push(toPosix(relative3));
     }
   }
   return result;
@@ -8020,14 +8075,64 @@ async function walk(root, ignores, prefix) {
 
 // src/index/pool.ts
 import { existsSync as existsSync3 } from "node:fs";
-import { dirname as dirname4, join as join7 } from "node:path";
+import { dirname as dirname4, join as join8 } from "node:path";
 import { availableParallelism } from "node:os";
 import { Worker } from "node:worker_threads";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/index/index-file.ts
 import { createHash as createHash2 } from "node:crypto";
-import { readFile } from "node:fs/promises";
+
+// src/index/source-file.ts
+import { constants, realpathSync } from "node:fs";
+import { lstat as lstat2, open, realpath } from "node:fs/promises";
+import { isAbsolute as isAbsolute2, join as join7, relative as relative2, sep as sep2 } from "node:path";
+function canonicalRoots(roots) {
+  const result = /* @__PURE__ */ new Map();
+  for (const root of roots) {
+    try {
+      result.set(root, realpathSync.native(root));
+    } catch {
+    }
+  }
+  return result;
+}
+function expectedPath(roots, absolute) {
+  for (const [root, canonical] of roots) {
+    const path = relative2(root, absolute);
+    if (path && !isAbsolute2(path) && path !== ".." && !path.startsWith(`..${sep2}`)) return join7(canonical, path);
+  }
+  return void 0;
+}
+async function readSourceFile(path, expected, maxBytes) {
+  if (!expected) return { skipped: "unsafe" };
+  try {
+    const before = await lstat2(path);
+    if (!before.isFile() || relative2(expected, await realpath(path)) !== "") return { skipped: "unsafe" };
+    if (before.size > maxBytes) return { skipped: "tooLarge" };
+    const handle2 = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const stat2 = await handle2.stat();
+      if (!stat2.isFile() || stat2.dev !== before.dev || stat2.ino !== before.ino || stat2.size !== before.size) return { skipped: "changed" };
+      const raw = Buffer.allocUnsafe(stat2.size);
+      let offset = 0;
+      while (offset < raw.length) {
+        const { bytesRead } = await handle2.read(raw, offset, raw.length - offset, offset);
+        if (!bytesRead) return { skipped: "changed" };
+        offset += bytesRead;
+      }
+      const after = await handle2.stat();
+      if (stat2.size !== after.size || stat2.mtimeMs !== after.mtimeMs || stat2.ctimeMs !== after.ctimeMs) return { skipped: "changed" };
+      return { raw };
+    } finally {
+      await handle2.close();
+    }
+  } catch {
+    return { skipped: "unavailable" };
+  }
+}
+
+// src/index/index-file.ts
 var MAX_PARSE_BYTES = 20 * 1024 * 1024;
 var extractors = new Map(EXTRACTORS.map((extractor) => [extractor.lang, extractor]));
 var runtime;
@@ -8042,7 +8147,13 @@ async function indexFiles(files, engineFactory = engine) {
   for (const file of files) {
     const started = performance.now();
     try {
-      const raw = await readFile(file.absPath);
+      const read = await readSourceFile(file.absPath, file.expectedPath ?? file.absPath, Math.min(file.maxBytes ?? MAX_PARSE_BYTES, MAX_PARSE_BYTES));
+      if ("skipped" in read) {
+        if (read.skipped === "unavailable") throw new Error("File unavailable during indexing");
+        results.push({ fileId: file.fileId, path: file.absPath, outcome: "skipped", bytes: 0, elapsedMs: 0 });
+        continue;
+      }
+      const { raw } = read;
       const bytes = raw.byteLength;
       if (bytes > MAX_PARSE_BYTES || looksBinary(raw)) {
         results.push({ fileId: file.fileId, path: file.absPath, outcome: "skipped", bytes, elapsedMs: 0 });
@@ -8118,7 +8229,7 @@ var WorkerPool = class _WorkerPool {
     return Math.max(1, Math.min(8, availableParallelism() - 1));
   }
   static workerPathBeside(metaUrl) {
-    return join7(dirname4(fileURLToPath2(metaUrl)), "index-worker.mjs");
+    return join8(dirname4(fileURLToPath2(metaUrl)), "index-worker.mjs");
   }
   get inline() {
     return this.mode === "inline";
@@ -8258,7 +8369,7 @@ function describe3(error) {
 }
 
 // src/util/log.ts
-import { appendFile, mkdir, rename, rm, stat as stat2 } from "node:fs/promises";
+import { appendFile, mkdir, rename, rm, stat } from "node:fs/promises";
 import { dirname as dirname5 } from "node:path";
 var MAX_LOG_BYTES = 2 * 1024 * 1024;
 function createLogger(logPath, scope = "index") {
@@ -8272,7 +8383,7 @@ function createLogger(logPath, scope = "index") {
     if (!logPath) return;
     queue = queue.then(async () => {
       try {
-        const info2 = await stat2(logPath).catch(() => void 0);
+        const info2 = await stat(logPath).catch(() => void 0);
         if (info2 && info2.size > MAX_LOG_BYTES) {
           await rm(`${logPath}.1`, { force: true });
           await rename(logPath, `${logPath}.1`);
@@ -8311,6 +8422,8 @@ var IndexPipeline = class _IndexPipeline {
   store;
   root;
   roots;
+  canonical;
+  listed = /* @__PURE__ */ new Set();
   multiRoot;
   labelRoots;
   lockPath;
@@ -8336,6 +8449,7 @@ var IndexPipeline = class _IndexPipeline {
   constructor(options) {
     this.root = normalizeRoot(options.root);
     this.roots = uniqueRoots([this.root, ...options.extraRoots ?? []]);
+    this.canonical = canonicalRoots(this.roots);
     this.multiRoot = this.roots.length > 1;
     this.labelRoots = buildLabelRoots(this.roots);
     this.lockPath = options.lockPath;
@@ -8420,8 +8534,25 @@ var IndexPipeline = class _IndexPipeline {
   }
   /** Every file the last scan listed (indexed or not), for file search; empty before the first scan. */
   listFiles() {
-    if (!this.scan) return [];
-    return [...this.scan.files.map((file) => file.path), ...this.scan.others].sort();
+    return [...this.listed].sort();
+  }
+  /** Stored keys from the most recent scan only, including unindexed text formats. */
+  async readListedFile(stored, remainingBytes = this.maxFileSizeBytes) {
+    if (this.closed) throw new Error("Project index closed during source query.");
+    if (!this.listed.has(stored)) return { skipped: "unsafe" };
+    const path = this.absolutePathOf(stored);
+    return readSourceFile(path, expectedPath(this.canonical, path), Math.min(this.maxFileSizeBytes, remainingBytes));
+  }
+  get fileSizeLimit() {
+    return this.maxFileSizeBytes;
+  }
+  /** Validate user-supplied paths before expanding filters or resolving file labels. */
+  isProjectPath(input) {
+    const path = input.trim();
+    if (!path || path.includes("\0") || path.split(/[\\/]/).includes("..")) return false;
+    if (!isAbsolutePath(path)) return !/^[a-z]:/i.test(path);
+    const absolute = normalizeRoot(path);
+    return this.canonical.has(absolute) || !!expectedPath(this.canonical, absolute);
   }
   /** Every source folder this pipeline covers, primary first. */
   get rootPaths() {
@@ -8448,8 +8579,8 @@ var IndexPipeline = class _IndexPipeline {
     if (!this.multiRoot) return toProjectPath(this.root, withoutDot).replace(/^\.\//, "");
     const segments = toPosix(withoutDot).split("/");
     const labelRoot = this.labelRoots.get(labelKey(segments[0] ?? ""));
-    if (labelRoot) return toPosix(join8(labelRoot, ...segments.slice(1)));
-    return toPosix(join8(this.root, ...segments));
+    if (labelRoot) return toPosix(join9(labelRoot, ...segments.slice(1)));
+    return toPosix(join9(this.root, ...segments));
   }
   /** Expands a `paths` filter into stored-key prefixes (relative filters apply to every source folder). */
   expandPathPrefixes(paths) {
@@ -8469,25 +8600,29 @@ var IndexPipeline = class _IndexPipeline {
       const segments = toPosix(trimmed).split("/");
       const labelRoot = this.labelRoots.get(labelKey(segments[0] ?? ""));
       if (labelRoot) {
-        result.push(toPosix(join8(labelRoot, ...segments.slice(1))).replace(/\/+$/, ""));
+        result.push(toPosix(join9(labelRoot, ...segments.slice(1))).replace(/\/+$/, ""));
         continue;
       }
-      for (const root of this.roots) result.push(toPosix(join8(root, ...segments)).replace(/\/+$/, ""));
+      for (const root of this.roots) result.push(toPosix(join9(root, ...segments)).replace(/\/+$/, ""));
     }
     return result;
   }
   absolutePathOf(stored) {
     if (this.multiRoot || isAbsolutePath(stored)) return stored;
-    return join8(this.root, stored);
+    return join9(this.root, stored);
   }
   /** Paths the next queries depend on jump the indexing queue; their stamps are checked right away. */
-  prioritize(paths) {
+  prioritize(paths, force = false) {
     const changed = [];
     for (const path of paths) {
-      const relative2 = this.normalizeFilePath(path);
-      if (!relative2) continue;
-      if (!this.priority.includes(relative2)) this.priority.push(relative2);
-      const entry = this.changedOnDisk(relative2);
+      const relative3 = this.normalizeFilePath(path);
+      if (!relative3) continue;
+      if (!this.listed.has(relative3)) {
+        this.scheduleScan();
+        continue;
+      }
+      if (!this.priority.includes(relative3)) this.priority.push(relative3);
+      const entry = this.changedOnDisk(relative3, force);
       if (entry) changed.push(entry);
     }
     if (changed.length > 0) {
@@ -8508,10 +8643,10 @@ var IndexPipeline = class _IndexPipeline {
     this.scheduleIndexing();
   }
   /** The file's scan data and stored stamp when it is new or its size/mtime differ from the stamp. */
-  changedOnDisk(relative2) {
-    const lang = indexableLangFor(relative2);
+  changedOnDisk(relative3, force) {
+    const lang = indexableLangFor(relative3);
     if (!lang) return void 0;
-    const absPath = this.absolutePathOf(relative2);
+    const absPath = this.absolutePathOf(relative3);
     let info2;
     try {
       info2 = statSync2(absPath);
@@ -8519,10 +8654,10 @@ var IndexPipeline = class _IndexPipeline {
       return void 0;
     }
     if (!info2.isFile() || info2.size > this.maxFileSizeBytes) return void 0;
-    const stamp = this.store.fileStamp(relative2);
+    const stamp = this.store.fileStamp(relative3);
     const mtimeMs = Math.trunc(info2.mtimeMs);
-    if (stamp && stamp.lang === lang && stamp.size === info2.size && stamp.mtimeMs === mtimeMs) return void 0;
-    return { file: { path: relative2, absPath, lang, size: info2.size, mtimeMs }, stamp };
+    if (!force && stamp && stamp.lang === lang && stamp.size === info2.size && stamp.mtimeMs === mtimeMs) return void 0;
+    return { file: { path: relative3, absPath, lang, size: info2.size, mtimeMs }, stamp };
   }
   /**
    * Brings the index up to date the way IDEs do before answering a query: a scan
@@ -8627,6 +8762,7 @@ var IndexPipeline = class _IndexPipeline {
     );
     const scan = mergeScans(scans, this.roots, this.multiRoot, started);
     this.scan = scan;
+    this.listed = /* @__PURE__ */ new Set([...scan.files.map((file) => file.path), ...scan.others]);
     this.scannedAt = Date.now();
     const stamps = this.store.fileStamps();
     const removed = [];
@@ -8709,7 +8845,11 @@ var IndexPipeline = class _IndexPipeline {
       const submit = () => {
         const batch = batches[next++];
         if (!batch) return;
-        const task = batch.map((file) => ({ fileId: file.fileId, absPath: this.absolutePathOf(file.path), lang: file.lang }));
+        const task = batch.map((file) => {
+          const absPath = this.absolutePathOf(file.path);
+          const expected = this.listed.has(file.path) && expectedPath(this.canonical, absPath);
+          return { fileId: file.fileId, absPath, lang: file.lang, expectedPath: expected || "", maxBytes: this.maxFileSizeBytes };
+        });
         const promise = this.pool.run(task).then((result) => {
           timing.ipcMs += result.ipcMs ?? 0;
           const appliedAt = performance.now();
@@ -8871,7 +9011,7 @@ function describe4(error) {
   return error instanceof Error ? error.message : String(error);
 }
 function isAbsolutePath(path) {
-  return isAbsolute2(path) || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+  return isAbsolute3(path) || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
 }
 function labelKey(name2) {
   return process.platform === "win32" ? name2.toLowerCase() : name2;
@@ -8920,7 +9060,7 @@ function mergeScans(scans, roots, multiRoot, started) {
       files.push({ ...file, path: stored });
     }
     for (const other of result.others) {
-      const stored = multiRoot ? toPosix(join8(root, other)) : other;
+      const stored = multiRoot ? toPosix(join9(root, other)) : other;
       if (seenFiles.has(stored) || seenOthers.has(stored)) continue;
       seenOthers.add(stored);
       others.push(stored);
@@ -8933,10 +9073,10 @@ function mergeScans(scans, roots, multiRoot, started) {
 
 // src/projects/registry.ts
 import { readFileSync as readFileSync5 } from "node:fs";
-import { join as join9 } from "node:path";
+import { join as join10 } from "node:path";
 var REGISTRY_FILE = "projects.jsonl";
 function registryPath(dataDir) {
-  return join9(dataDir, REGISTRY_FILE);
+  return join10(dataDir, REGISTRY_FILE);
 }
 function parseEntry(line) {
   try {
@@ -8973,12 +9113,12 @@ function readRegistry(dataDir) {
 // src/projects/zcode-projects.ts
 import { statSync as statSync3 } from "node:fs";
 import { homedir } from "node:os";
-import { join as join10 } from "node:path";
+import { join as join11 } from "node:path";
 import { DatabaseSync as DatabaseSync3 } from "node:sqlite";
 function zcodeProjectDbPath() {
   const override = process.env.ZCODE_CODE_INDEX_PROJECT_DB?.trim();
   if (override) return override;
-  return join10(homedir(), ".zcode", "v2", "tasks-index.sqlite");
+  return join11(homedir(), ".zcode", "v2", "tasks-index.sqlite");
 }
 var cache;
 function isRecord2(value) {
@@ -8987,8 +9127,8 @@ function isRecord2(value) {
 function readZcodeProjects(dbPath = zcodeProjectDbPath()) {
   let info2;
   try {
-    const stat3 = statSync3(dbPath);
-    info2 = { mtimeMs: stat3.mtimeMs, size: stat3.size };
+    const stat2 = statSync3(dbPath);
+    info2 = { mtimeMs: stat2.mtimeMs, size: stat2.size };
   } catch {
     return [];
   }
@@ -9105,7 +9245,7 @@ var IndexAdminService = class {
   summaryFailedAt = /* @__PURE__ */ new Map();
   constructor(options) {
     this.dataDir = options.dataDir;
-    this.workerPath = options.workerPath ?? join11(options.pluginRoot, "index-worker.mjs");
+    this.workerPath = options.workerPath ?? join12(options.pluginRoot, "index-worker.mjs");
     this.log = options.log ?? noopLogger;
     this.projectDbPath = options.projectDbPath;
     this.summaryWorkerPath = options.summaryWorkerPath;
@@ -9308,7 +9448,7 @@ var IndexAdminService = class {
     const ownedIndexKeys = new Set([...entries.values()].map((entry) => entry.indexKey));
     let dirs = [];
     try {
-      dirs = readdirSync(join11(this.dataDir, "projects"), { withFileTypes: true }).filter((item) => item.isDirectory()).map((item) => item.name);
+      dirs = readdirSync(join12(this.dataDir, "projects"), { withFileTypes: true }).filter((item) => item.isDirectory()).map((item) => item.name);
     } catch {
       dirs = [];
     }
@@ -9525,8 +9665,8 @@ var IndexAdminService = class {
       pipeline = await IndexPipeline.open({
         root: primary,
         extraRoots,
-        storePath: join11(projectDir, "index.sqlite"),
-        lockPath: join11(projectDir, "index.lock"),
+        storePath: join12(projectDir, "index.sqlite"),
+        lockPath: join12(projectDir, "index.lock"),
         workerPath: this.workerPath,
         log: this.log
       });
@@ -9620,12 +9760,12 @@ function describe5(error) {
 var service;
 async function activate(ctx) {
   const dataDir = ctx.extension.dataPath;
-  const log = createLogger(join12(dataDir, "logs", "index.log"), "admin");
+  const log = createLogger(join13(dataDir, "logs", "index.log"), "admin");
   const admin = new IndexAdminService({
     dataDir,
     pluginRoot: ctx.extension.path,
     log,
-    summaryWorkerPath: join12(ctx.extension.path, "summary-worker.mjs")
+    summaryWorkerPath: join13(ctx.extension.path, "summary-worker.mjs")
   });
   service = admin;
   const tool = (description, inputSchema, handler) => ({

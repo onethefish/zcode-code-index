@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readdir, stat } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { indexableLangFor } from "../extract/runtime.js";
 import { toPosix } from "../util/paths.js";
@@ -86,7 +86,7 @@ export async function scanFileSet(options: ScanOptions): Promise<ScanResult> {
       const path = candidates[cursor++]!;
       const absPath = join(options.root, path);
       try {
-        const info = await stat(absPath);
+        const info = await lstat(absPath);
         if (!info.isFile()) continue;
         if (info.size > options.maxFileSizeBytes) {
           tooLarge++;

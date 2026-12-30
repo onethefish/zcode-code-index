@@ -3,6 +3,7 @@ import type { IndexPipeline, IndexStatus } from "../index/pipeline.js";
 import type { IndexStore, RefRow, SymbolRow } from "../index/store.js";
 import { buildDocOutline, findDocMatches, splitDocTerms, type DocOutlineNode } from "../query/docs.js";
 import { callTree, contextFor, locateSymbol, rangeCovers, referencesOf, resolveRef, type SymbolLocator } from "../query/resolve.js";
+import { readDeclaration, scanText, type TextOptions } from "../query/source.js";
 
 export interface ToolContext {
   pipeline: IndexPipeline;
@@ -278,25 +279,42 @@ export async function searchDocs(
   return result;
 }
 
-interface OutlineNode {
+interface CompactNode {
   name: string;
   kind: string;
   line: number;
-  endLine: number;
-  signature: string;
+  endLine?: number;
+  signature?: string;
   doc?: string;
-  children: OutlineNode[];
+  children?: CompactNode[];
 }
 
-/** Outline node without the fields that carry no information for the reader: empty `children`, `endLine` equal to `line`. */
-type CompactNode = Omit<OutlineNode, "endLine" | "children"> & { endLine?: number; children?: CompactNode[] };
-
-function compactNode(node: OutlineNode): CompactNode {
-  const compact: CompactNode = { name: node.name, kind: node.kind, line: node.line, signature: node.signature };
-  if (node.endLine !== node.line) compact.endLine = node.endLine;
-  if (node.doc) compact.doc = node.doc;
-  if (node.children.length > 0) compact.children = node.children.map(compactNode);
-  return compact;
+function sourceOutline(symbols: SymbolRow[], minimal: boolean, kinds?: string[]): CompactNode[] {
+  const selected = kinds?.length ? new Set(kinds) : undefined;
+  const roots: CompactNode[] = [];
+  const parents = new Map<string, CompactNode>();
+  // The store returns parents before members, in source order.
+  for (const symbol of symbols) {
+    const node: CompactNode = { name: symbol.name, kind: symbol.kind, line: symbol.line };
+    if (minimal || symbol.endLine !== symbol.line) node.endLine = symbol.endLine;
+    if (!minimal) {
+      node.signature = symbol.signature;
+      if (symbol.doc) node.doc = symbol.doc;
+    }
+    const parent = parents.get(symbol.container);
+    if (parent) (parent.children ??= []).push(node);
+    else roots.push(node);
+    parents.set(symbol.qualifiedName, node);
+  }
+  if (!selected) return roots;
+  const keep = (node: CompactNode): boolean => {
+    if (node.children) {
+      node.children = node.children.filter(keep);
+      if (!node.children.length) delete node.children;
+    }
+    return selected.has(node.kind) || !!node.children;
+  };
+  return roots.filter(keep);
 }
 
 type CompactHeading = Omit<DocOutlineNode, "kind" | "children"> & { children?: CompactHeading[] };
@@ -307,7 +325,7 @@ function compactHeading(node: DocOutlineNode): CompactHeading {
   return compact;
 }
 
-export async function getFileStructure(ctx: ToolContext, input: { file: string }): Promise<unknown> {
+export async function getFileStructure(ctx: ToolContext, input: { file: string; detail?: "full" | "minimal"; kinds?: string[] }): Promise<unknown> {
   const file = normalizeRelative(ctx, input.file);
   ctx.pipeline.prioritize([file]);
   const status = await ctx.pipeline.ensureFresh();
@@ -332,18 +350,6 @@ export async function getFileStructure(ctx: ToolContext, input: { file: string }
     return result;
   }
   const symbols = ctx.pipeline.store.symbolsInFile(row.id);
-  const roots: OutlineNode[] = [];
-  const byId = new Map<number, OutlineNode>();
-  const sorted = symbols.slice().sort((a, b) => a.line - b.line || a.column - b.column);
-  // Containers precede their members in source order, so a single pass builds the tree.
-  for (const symbol of sorted) {
-    const node: OutlineNode = { name: symbol.name, kind: symbol.kind, line: symbol.line, endLine: symbol.endLine, signature: symbol.signature, children: [] };
-    if (symbol.doc) node.doc = symbol.doc;
-    byId.set(symbol.id, node);
-    const parent = sorted.find((candidate) => candidate.id !== symbol.id && candidate.qualifiedName === symbol.container);
-    if (parent) byId.get(parent.id)?.children.push(node);
-    else roots.push(node);
-  }
   return {
     index: indexSummary(status),
     file,
@@ -351,7 +357,7 @@ export async function getFileStructure(ctx: ToolContext, input: { file: string }
     package: row.package,
     status: row.status,
     declarations: symbols.length,
-    outline: roots.map(compactNode),
+    outline: sourceOutline(symbols, input.detail === "minimal", input.kinds),
   };
 }
 
@@ -419,8 +425,42 @@ function locatorFrom(input: { name?: string; container?: string; file?: string; 
 }
 
 function pickSymbol(ctx: ToolContext, locator: SymbolLocator): { chosen?: SymbolRow; candidates: SymbolRow[] } {
-  const candidates = locateSymbol(ctx.pipeline.store, locator).map((symbol) => ({ ...symbol, file: symbol.file }));
-  return { chosen: candidates.length === 1 || candidates[0] ? candidates[0] : undefined, candidates: candidates.slice(0, 8) };
+  const candidates = locateSymbol(ctx.pipeline.store, locator);
+  return { chosen: candidates[0], candidates: candidates.slice(0, 8) };
+}
+
+export async function readSymbol(
+  ctx: ToolContext,
+  input: { name?: string; container?: string; file?: string; line?: number; column?: number; kind?: string; maxLines?: number; maxChars?: number },
+): Promise<unknown> {
+  const locator = locatorFrom(input);
+  if (typeof locator === "string") return { error: locator };
+  if ((input.line !== undefined && !locator.file) || (input.column !== undefined && !input.line)) {
+    return { error: "A position requires file + line. Column is optional." };
+  }
+  if (input.file !== undefined) {
+    if (!ctx.pipeline.isProjectPath(input.file)) return { error: "Invalid project file path." };
+    locator.file = normalizeRelative(ctx, input.file);
+    if (!locator.file) return { error: "Provide a file, not a project root." };
+    locator.column = input.column;
+    ctx.pipeline.prioritize([locator.file]);
+  }
+  const status = await ctx.pipeline.ensureFresh();
+  return readDeclaration(ctx.pipeline, indexSummary(status), locator, clamp(input.maxLines ?? 120, 1, 400), clamp(input.maxChars ?? 8000, 512, 24000));
+}
+
+export async function searchText(ctx: ToolContext, input: TextOptions): Promise<unknown> {
+  if (!input.query.trim() || /[\r\n]/.test(input.query) || input.query.length > 256) return { error: "Provide a single-line literal of 1–256 characters." };
+  if (input.paths?.some((path) => !ctx.pipeline.isProjectPath(path))) return { error: "Invalid project path filter." };
+  const status = await ctx.pipeline.ensureFresh({ maxWaitMs: 0 });
+  const prefixes = normalizePrefixes(ctx, input.paths);
+  const index = { ...indexSummary(status), ...(status.filesTooLarge ? { filesTooLarge: status.filesTooLarge } : {}) };
+  return scanText(ctx.pipeline, index, (file) => withinPrefixes(file, prefixes), {
+    ...input,
+    maxChars: clamp(input.maxChars ?? 8000, 512, 24000),
+    limit: clamp(input.limit ?? 30, 1, 200),
+    context: clamp(input.context ?? 0, 0, 5),
+  });
 }
 
 export async function findReferences(
@@ -475,14 +515,16 @@ export async function analyzeCalls(
     return { index: indexSummary(status), error: `analyze_calls needs a function, method or constructor, got ${chosen.kind} '${chosen.qualifiedName}'. Use find_references instead.`, candidates: candidates.map((symbol) => symbolEntry(symbol, pkgOf(symbol.file))) };
   }
   const depth = clamp(input.depth ?? 2, 1, 5);
-  const tree = callTree(ctx.pipeline.store, chosen, input.direction, { depth, maxNodes: clamp(input.maxNodes ?? 200, 10, 1000) });
+  const tree = callTree(ctx.pipeline.store, chosen, input.direction, { depth, maxNodes: clamp(input.maxNodes ?? 200, 1, 1000) });
   return {
     index: indexSummary(status),
     root: symbolDetail(chosen, pkgOf(chosen.file)),
+    ...(candidates.length > 1 ? { otherDeclarations: candidates.slice(1).map((s) => symbolEntry(s, pkgOf(s.file))) } : {}),
     direction: input.direction,
     depth,
     nodes: tree.nodes,
     truncated: tree.truncated,
+    ...(tree.truncated ? { hint: "Node, child, candidate or call-site limit reached. Narrow to one branch." } : {}),
     tree: render(tree.root),
   };
 }
@@ -493,14 +535,14 @@ interface RenderedNode {
   file?: string;
   line?: number;
   fileLevel?: string;
-  via: { file: string; line: number; kind: string; receiver?: string }[];
+  via: { file: string; line: number; kind: string; receiver?: string; confidence: string }[];
   children?: RenderedNode[];
 }
 
 function render(node: ReturnType<typeof callTree>["root"]): RenderedNode {
   // Call sites with no receiver omit it; leaves omit `children`.
   const rendered: RenderedNode = {
-    via: node.via.map((edge) => (edge.receiver ? { ...edge } : { file: edge.file, line: edge.line, kind: edge.kind })),
+    via: node.via.map(({ receiver, ...edge }) => (receiver ? { ...edge, receiver } : edge)),
   };
   if (node.children.length > 0) rendered.children = node.children.map(render);
   if (node.symbol) {

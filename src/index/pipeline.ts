@@ -6,6 +6,7 @@ import { INDEX_VERSION, IndexStore, type FileStamp } from "./store.js";
 import { indexStorageBytes, writeSummaryCache, type IndexSummary } from "./summary.js";
 import { scanFileSet, type ScannedFile, type ScanResult } from "./file-set.js";
 import { WorkerPool } from "./pool.js";
+import { canonicalRoots, expectedPath, readSourceFile, type SourceRead } from "./source-file.js";
 import type { FileResult, IndexTaskFile } from "./protocol.js";
 import { normalizeRoot, toPosix, toProjectPath } from "../util/paths.js";
 import { noopLogger, type Logger } from "../util/log.js";
@@ -91,6 +92,8 @@ export class IndexPipeline {
   readonly store: IndexStore;
   private readonly root: string;
   private readonly roots: string[];
+  private readonly canonical: Map<string, string>;
+  private listed = new Set<string>();
   private readonly multiRoot: boolean;
   private readonly labelRoots: Map<string, string>;
   private readonly lockPath: string;
@@ -117,6 +120,7 @@ export class IndexPipeline {
   private constructor(options: PipelineOptions) {
     this.root = normalizeRoot(options.root);
     this.roots = uniqueRoots([this.root, ...(options.extraRoots ?? [])]);
+    this.canonical = canonicalRoots(this.roots);
     this.multiRoot = this.roots.length > 1;
     this.labelRoots = buildLabelRoots(this.roots);
     this.lockPath = options.lockPath;
@@ -208,8 +212,28 @@ export class IndexPipeline {
 
   /** Every file the last scan listed (indexed or not), for file search; empty before the first scan. */
   listFiles(): string[] {
-    if (!this.scan) return [];
-    return [...this.scan.files.map((file) => file.path), ...this.scan.others].sort();
+    return [...this.listed].sort();
+  }
+
+  /** Stored keys from the most recent scan only, including unindexed text formats. */
+  async readListedFile(stored: string, remainingBytes = this.maxFileSizeBytes): Promise<SourceRead> {
+    if (this.closed) throw new Error("Project index closed during source query.");
+    if (!this.listed.has(stored)) return { skipped: "unsafe" };
+    const path = this.absolutePathOf(stored);
+    return readSourceFile(path, expectedPath(this.canonical, path), Math.min(this.maxFileSizeBytes, remainingBytes));
+  }
+
+  get fileSizeLimit(): number {
+    return this.maxFileSizeBytes;
+  }
+
+  /** Validate user-supplied paths before expanding filters or resolving file labels. */
+  isProjectPath(input: string): boolean {
+    const path = input.trim();
+    if (!path || path.includes("\0") || path.split(/[\\/]/).includes("..")) return false;
+    if (!isAbsolutePath(path)) return !/^[a-z]:/i.test(path);
+    const absolute = normalizeRoot(path);
+    return this.canonical.has(absolute) || !!expectedPath(this.canonical, absolute);
   }
 
   /** Every source folder this pipeline covers, primary first. */
@@ -275,13 +299,18 @@ export class IndexPipeline {
   }
 
   /** Paths the next queries depend on jump the indexing queue; their stamps are checked right away. */
-  prioritize(paths: string[]): void {
+  prioritize(paths: string[], force = false): void {
     const changed: Array<{ file: ScannedFile; stamp: FileStamp | undefined }> = [];
     for (const path of paths) {
       const relative = this.normalizeFilePath(path);
       if (!relative) continue;
+      // Only a scan can admit new paths. A direct lookup must not bypass git ignores or roots.
+      if (!this.listed.has(relative)) {
+        this.scheduleScan();
+        continue;
+      }
       if (!this.priority.includes(relative)) this.priority.push(relative);
-      const entry = this.changedOnDisk(relative);
+      const entry = this.changedOnDisk(relative, force);
       if (entry) changed.push(entry);
     }
     if (changed.length > 0) {
@@ -303,7 +332,7 @@ export class IndexPipeline {
   }
 
   /** The file's scan data and stored stamp when it is new or its size/mtime differ from the stamp. */
-  private changedOnDisk(relative: string): { file: ScannedFile; stamp: FileStamp | undefined } | undefined {
+  private changedOnDisk(relative: string, force: boolean): { file: ScannedFile; stamp: FileStamp | undefined } | undefined {
     const lang = indexableLangFor(relative);
     if (!lang) return undefined;
     const absPath = this.absolutePathOf(relative);
@@ -317,7 +346,7 @@ export class IndexPipeline {
     const stamp = this.store.fileStamp(relative);
     // Same stamp representation as the scan (truncated ms), or every priority check would look like a change.
     const mtimeMs = Math.trunc(info.mtimeMs);
-    if (stamp && stamp.lang === lang && stamp.size === info.size && stamp.mtimeMs === mtimeMs) return undefined;
+    if (!force && stamp && stamp.lang === lang && stamp.size === info.size && stamp.mtimeMs === mtimeMs) return undefined;
     return { file: { path: relative, absPath, lang, size: info.size, mtimeMs }, stamp };
   }
 
@@ -439,6 +468,7 @@ export class IndexPipeline {
     );
     const scan = mergeScans(scans, this.roots, this.multiRoot, started);
     this.scan = scan;
+    this.listed = new Set([...scan.files.map((file) => file.path), ...scan.others]);
     this.scannedAt = Date.now();
     const stamps = this.store.fileStamps();
     const removed: number[] = [];
@@ -526,7 +556,11 @@ export class IndexPipeline {
       const submit = (): void => {
         const batch = batches[next++];
         if (!batch) return;
-        const task: IndexTaskFile[] = batch.map((file) => ({ fileId: file.fileId, absPath: this.absolutePathOf(file.path), lang: file.lang }));
+        const task: IndexTaskFile[] = batch.map((file) => {
+          const absPath = this.absolutePathOf(file.path);
+          const expected = this.listed.has(file.path) && expectedPath(this.canonical, absPath);
+          return { fileId: file.fileId, absPath, lang: file.lang, expectedPath: expected || "", maxBytes: this.maxFileSizeBytes };
+        });
         const promise = this.pool
           .run(task)
           .then((result) => {

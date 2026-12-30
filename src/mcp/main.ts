@@ -17,9 +17,11 @@ import {
   getFileStructure,
   getSymbolAt,
   indexStatus,
+  readSymbol,
   searchDocs,
   searchFile,
   searchSymbol,
+  searchText,
 } from "./tools.js";
 
 declare const __PLUGIN_VERSION__: string | undefined;
@@ -73,8 +75,10 @@ async function serve(): Promise<void> {
     try {
       const pipeline = await runtime.pipelineForTool();
       if (!pipeline) return json(disabledPayload());
-      return json(await work(pipeline));
+      const result = await work(pipeline);
+      return json(runtime.isEnabled() ? result : disabledPayload());
     } catch (error) {
+      if (!runtime.isEnabled()) return json(disabledPayload());
       log.error("tool failed", { error: describe(error) });
       return { isError: true, content: [{ type: "text", text: describe(error) }] };
     }
@@ -88,10 +92,49 @@ async function serve(): Promise<void> {
       .string()
       .optional()
       .describe("Disambiguates same-named declarations: the enclosing type or namespace, e.g. `FileBasedIndexImpl` or `com.intellij.util.indexing.FileBasedIndexImpl`."),
-    file: z.string().optional().describe("Project-relative path of the declaring file, when known."),
+    file: z.string().optional().describe("Declaring file path, including an absolute path returned for multi-root projects."),
     line: z.number().int().positive().optional().describe("1-based line of the declaration, together with `file`."),
     kind: z.string().optional().describe("Restrict to a kind: class, interface, struct, record, enum, method, function, constructor, field, property, variable, constant, ..."),
   };
+
+  const maxChars = z.number().int().min(512).max(24000).optional().describe("Compact JSON character budget including metadata, default 8000.");
+  const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+  server.registerTool(
+    "read_symbol",
+    {
+      title: "Read Symbol Source",
+      description:
+        "Read one verified declaration by name + optional container or file + 1-based line. Ambiguity returns candidates instead of source. Check truncated and startLine/endLine.",
+      annotations: readOnly,
+      inputSchema: {
+        ...locator,
+        column: z.number().int().positive().optional().describe("1-based column with file + line for declarations on the same line."),
+        maxLines: z.number().int().positive().max(400).optional().describe("Maximum source lines, default 120."),
+        maxChars,
+      },
+    },
+    (input) => guard((pipeline) => readSymbol({ pipeline, projectRoot: root }, input)),
+  );
+
+  server.registerTool(
+    "search_text",
+    {
+      title: "Search Project Text",
+      description:
+        "Literal search of listed UTF-8 files including strings, config, SQL and UI files. Returns first hit per line with 1-based line/column. Up to 5000 files or 64 MiB. Check skipped, truncated and reasons. Narrow with paths or extensions.",
+      annotations: readOnly,
+      inputSchema: {
+        query: z.string().min(1).max(256).describe("Single-line literal, without regex syntax."),
+        paths: z.array(z.string().min(1)).max(100).optional().describe("File or directory prefixes. Relative paths apply to every root."),
+        extensions: z.array(z.string().regex(/^\.?[\w-]+(?:\.[\w-]+)*$/)).max(64).optional().describe("File extensions, e.g. ['sql','vue','yml']."),
+        caseSensitive: z.boolean().optional().describe("Default false."),
+        limit: z.number().int().positive().max(200).optional().describe("Maximum matching lines, default 30."),
+        context: z.number().int().min(0).max(5).optional().describe("Lines before and after each match, default 0."),
+        maxChars,
+      },
+    },
+    (input) => guard((pipeline) => searchText({ pipeline, projectRoot: root }, input)),
+  );
 
   server.registerTool(
     "search_symbol",
@@ -134,8 +177,12 @@ async function serve(): Promise<void> {
     {
       title: "File Outline",
       description:
-        "Outline of one file: every declaration with line range, nested by container, with signature and doc line; for documentation files (.md/.txt) the nested heading outline. Use instead of reading a long file just to learn what it declares, then Read only the line ranges you need.",
-      inputSchema: { file: z.string().min(1).describe("Project-relative file path.") },
+        "Nested file outline. Prefer minimal for navigation, then read_symbol for a key method. Documents always return heading outlines.",
+      inputSchema: {
+        file: z.string().min(1).describe("Path of the file."),
+        detail: z.enum(["full", "minimal"]).optional().describe("Default full includes signature and doc. Minimal keeps names, kinds and line ranges."),
+        kinds: z.array(z.string().min(1)).optional().describe("Source kinds to retain with their containers, e.g. ['method']."),
+      },
     },
     (input) => guard((pipeline) => getFileStructure({ pipeline, projectRoot: root }, input)),
   );
@@ -174,12 +221,12 @@ async function serve(): Promise<void> {
     {
       title: "Call Hierarchy",
       description:
-        "Call hierarchy of a function or method: incoming = who calls it, outgoing = what it calls, expanded `depth` levels with call-site file:line. Use for call-chain and impact questions: resolved call sites, so same-named unrelated functions are not mixed in.",
+        "Static call hierarchy with file:line and confidence per call site. For workflows start with depth 1, maxNodes 12, then verify the main path with read_symbol. Unresolved calls may be missing.",
       inputSchema: {
         ...locator,
         direction: z.enum(["incoming", "outgoing"]).describe("incoming: callers. outgoing: callees."),
         depth: z.number().int().positive().optional().describe("Levels to expand, default 2, max 5."),
-        maxNodes: z.number().int().positive().optional().describe("Node budget, default 200."),
+        maxNodes: z.number().int().positive().optional().describe("Node budget including root and leaves, default 200, max 1000."),
       },
     },
     (input) => guard((pipeline) => analyzeCalls({ pipeline, projectRoot: root }, input)),

@@ -12,12 +12,12 @@
 
 ```
 plugin/            静态清单与提示层（manifest、.mcp.json、hooks.json、skill、子智能体 agents/、扩展视图页面）
-src/mcp            会话进程：MCP server（8 个工具）、运行时开关 / 控制文件、hook 子命令
+src/mcp            会话进程：MCP server（10 个工具）、运行时开关 / 控制文件、hook 子命令
 src/extension      ZCode 扩展入口（activate/deactivate、视图工具、命令）
    │ 依赖
 src/admin          索引管理服务：列出 / 开关 / 更新 / 删除（与 MCP 进程共享锁与控制文件）；
                    大型未缓存索引的统计由独立 worker（summary-worker）计算，不阻塞扩展宿主主线程
-src/query          定位符号、解析引用、引用查找、调用树、文档章节匹配与标题大纲（只读）
+src/query          定位符号、解析引用、引用查找、调用树、文档章节匹配与标题大纲、声明源码及项目文本查询
 src/index          流水线：文件集扫描 → stamp 差分 → worker 索引 → SQLite；摘要、控制文件
 src/config         按项目开关（settings.json：zcodeProjects + projects 镜像）
 src/projects       ZCode 项目库只读解析（projects / project_roots）、项目上下文解析、登记表（projects.jsonl）
@@ -27,7 +27,7 @@ src/extract        tree-sitter 运行时与各语言提取器（纯函数：tree
 src/util           路径、日志、原子写
 ```
 
-扩展宿主进程（常驻，单例）与每个会话的 MCP 进程相互独立：面板的索引更新在扩展进程内起 `IndexPipeline`（与 MCP 进程争用同一文件锁，单写者规则不变）；MCP 进程通过 2 秒一次的维护轮询感知 `settings.json` 开关与 `control.json` 删除请求，及时关闭数据库并释放锁。依赖只向下；`query` 不写库，`extract` 不知道存储。
+扩展宿主进程（常驻，单例）与每个会话的 MCP 进程相互独立：面板的索引更新在扩展进程内起 `IndexPipeline`（与 MCP 进程争用同一文件锁，单写者规则不变）；MCP 进程通过 2 秒一次的维护轮询感知 `settings.json` 开关与 `control.json` 删除请求，及时关闭数据库并释放锁。依赖只向下；`query` 通过流水线请求刷新，`extract` 不知道存储。
 
 ## 状态所有者
 
@@ -83,7 +83,7 @@ indexing (runIndexing)
   └─ 写 indexed_at，wal_checkpoint(TRUNCATE)，刷新 summary.json，无 pending 时释放锁
 ```
 
-优先级：`prioritize(paths)` 直接 `stat` 这些文件，stamp 变了就立刻入队并插队，不等下一次扫描；索引运行期间全局扫描最疏 2 分钟一次，避免与写库争抢主线程。
+优先级：`prioritize(paths)` 只对扫描清单中的路径立即检查，未列出的路径交给扫描器确认，stamp 变了就立刻入队并插队，不等下一次扫描；索引运行期间全局扫描最疏 2 分钟一次，避免与写库争抢主线程。
 
 ## worker 池
 
@@ -101,12 +101,13 @@ indexing (runIndexing)
 | --- | --- | --- |
 | `files` | path（项目相对、posix）、lang、package、size、mtime_ms、content_hash、status、error | path UNIQUE |
 | `symbols` | 声明级符号：name、kind、container、qualified_name、range、signature、doc、modifiers | name_lower、qualified_name、(file_id, line) |
+| `java_types` | Java 字段声明位置的类型，以及局部变量或参数作接收者时调用点的类型，去除泛型参数。随文件重建或删除 | (file_id, line, col) |
 | `refs` | 引用：name、kind（call/type/value/import/extends/implements/new/annotation）、range、receiver、container | (name_lower, kind)、(file_id, line) |
 | `type_uses` | 纯类型提及按 (file_id, name_lower) 聚合计数 | name_lower |
 | `imports` | file_id → module、items | (file_id, module) |
 | `doc_sections` | 文档章节：title/title_lower、path/path_lower（标题面包屑）、level、line、end_line、content_start_line、content/content_lower | (file_id, line) |
 
-`INDEX_VERSION` 变化时整个库清空重建。
+0.7.0 使用 `INDEX_VERSION = "3"`。版本变化时自动重建项目索引。来自同一模块的多条 import 在写入前合并。
 
 ## 引用解析（查询时）
 
@@ -116,21 +117,27 @@ indexing (runIndexing)
 - 语言家族可见性：Java/Kotlin 同包或显式 import 可见，否则 −100；Go 同目录可见、import 可见、未导出不可见；TS/JS/Python 相对 / 路径 import 匹配 +5、同目录 +2。
 - 得分最高的声明为解析结果；差距不足时多个候选并列并给出 `confidence`。
 
-调用树在引用解析之上做 BFS（去环、节点预算），`via` 记录调用点。
+Java 方法调用优先按声明查找。在字段所属文件解析类型，检查显式导入、同包和通配导入，再沿 `extends` / `implements` 查找最近的声明。继承遍历按类型去重，最多访问 64 个类型。已知字段的类型或外部基类找不到时，不将同名方法作为确定调用。无法推断的接收者表达式只能产生低置信候选。静态索引不做完整的重载选择或运行时分派。
+
+调用树按调用点顺序深度优先展开。根占一个节点，每次添加子节点前先检查总预算和子节点上限。递归边与文件级调用均为计数的叶节点。每条关系保留最多三个 `via` 调用点及各自的 `confidence`。超出节点、调用点或候选数量限制时标记 `truncated`，指定深度本身是查询范围。
+
+## 声明读取和文本检索
+
+- 流水线固定源目录的真实路径，并缓存最近一次扫描的文件键。两个工具与索引 worker 共用 `source-file.ts`，在读取前核对根目录、真实路径、文件种类、大小、打开后文件身份，按预检长度读取并复查时间戳。项目内重定向的链接也跳过。
+- `read_symbol` 只在声明唯一且文件状态为 indexed 时尝试读取。用原始字节校验已有内容哈希，异步读取后再检查符号与文件记录。发现不一致时不给源码，必要时触发重新索引。行列与解析器一样从 1 开始，列按 UTF-16 计，结束列不包含在内。
+- `search_text` 在同一份清单上先做路径与扩展名过滤，再直接扫描 UTF-8 文件。按行取首个字面量命中，长行在命中周围保留片段。达到结果、字符、扫描文件数或字节上限后停止，返回截断原因。两项工具都按实际紧凑 JSON 长度控制返回预算。
 
 ## 主动使用层
 
 - `.mcp.json` 中 `alwaysLoad: true`：工具不进入 ToolSearch 延迟加载。
-- 子智能体 `agents/code-index-explorer.md`：只读探索子智能体，工具白名单为 8 个索引工具 + Read / Grep / Glob / Bash / TodoWrite / ToolSearch / DeferredToolCall，继承父模型、`injectAgentsMd: false`、`maxTurns: 16`；系统提示内置工具选择、按行精读、confidence 核实、disabled 回退与报告格式，定位为 Explore 的更优替代。插件启用后由 ZCode 注册为 `zcode-code-index:code-index-explorer`（无冲突时有裸名 `code-index-explorer`）。
-- skill `code-index`：工具选择表、规则（先查索引、消歧、partial/stale、confidence 限制、代码仅声明级、文档关键词用 `search_docs`）与子智能体派发指引（优先 `code-index-explorer`，Explore 需先给精确路径与行号范围）。
-- `SessionStart`：根据索引库是否存在提示“索引可用 / 正在建立”，并同时指向代码工具、`search_docs` 与优先派发 `code-index-explorer`。
-- `UserPromptSubmit`：问题命中调用链 / 引用 / 定义关键词，或命中文档 / 需求 / PRD / README 等文档关键词时追加 `additionalContext`。
+- 插件可选只读角色 `zcode-code-index:code-index-explorer` 可直接用 10 个索引工具。保留父模型、`injectAgentsMd: false` 和 `maxTurns: 16`。指引要求复用已有证据、限制范围、按主链核实和引用行号。
+- skill 与 `SessionStart` 说明工具选择和委派范围，保留用户选择的角色。`UserPromptSubmit` 识别符号、文档和业务流程问题，流程建议先用 `analyze_calls` 浅查再用 `read_symbol` 核实。
 - `PreToolUse`（matcher `Grep|Glob|Explore|Agent|Task|mcp__.*code-index.*`）：
   - 任一个 code-index MCP 工具调用，或派发 `code-index-explorer` 子智能体（裸名 / 规范名）→ 重置本会话连续未使用索引计数与提醒标记（派发专用探索子智能体视为使用过索引，且不改写其提示）；
   - `Agent` / `Task` 派发 → 对其他子代理通过 `updatedInput` 在 `prompt` 末尾追加固定指引（`[code-index subagent guidance]` 标记，已有不重复；Explore 追加读取纪律 `[code-index explore guidance]`），子代理不依赖自身 hook 即可看到指引；该 hook 同时注册在工具事件上，子代理会话中的工具调用（宿主同样触发插件 hook 时）沿用同一套提醒与统计；
   - 工作区/目录级 `Grep`/`Glob` 或 `Explore` 派发 → 递增连续未使用索引计数（单文件路径及 `node_modules`/`.git`/`dist` 等未索引目录不计），达到 2 次且当前连续段未提醒 → 注入一次 `additionalContext` 提醒；同一连续段不重复，直到再次使用索引工具后重置。
 - `PostToolUse`（matcher `Grep|Glob`）：返回 `numFiles >= 10` 或 `truncated: true` 且当前连续段尚未提醒时补发一次提醒。
-- hooks 为 POSIX sh：`run-hook.cmd`（cmd/sh 多语言启动器）→ `advise-*` 脚本 → 有 `node` 时调用 `mcp-server.mjs hook …`，否则 `advise-session` / `advise-prompt` 输出静态提示、`advise-tool-pre` / `advise-tool-post` 静默；任何失败都静默放行（`onError: allow`，退出码 0）。
+- hooks 为 POSIX sh：`run-hook.cmd`（cmd/sh 多语言启动器）→ `advise-*` 脚本 → 有 `node` 时调用 `mcp-server.mjs hook …`，否则保持静默，避免绕过项目关闭设置；任何失败都静默放行（`onError: allow`，退出码 0）。
 
 ## 与 IntelliJ 的对照
 

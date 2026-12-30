@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { FileIndexData, RefKind, SymbolKind } from "../extract/types.js";
 
 /** Bump to invalidate every project index (schema or extraction semantics changed). */
-export const INDEX_VERSION = "2";
+export const INDEX_VERSION = "3";
 
 export type FileStatus = "pending" | "indexed" | "skipped" | "error";
 
@@ -108,6 +108,13 @@ CREATE TABLE IF NOT EXISTS symbols (
 CREATE INDEX IF NOT EXISTS symbols_name ON symbols(name_lower, name);
 CREATE INDEX IF NOT EXISTS symbols_qualified ON symbols(qualified_name);
 CREATE INDEX IF NOT EXISTS symbols_file ON symbols(file_id, line);
+CREATE TABLE IF NOT EXISTS java_types (
+  file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  line INTEGER NOT NULL,
+  col INTEGER NOT NULL,
+  declared_type TEXT NOT NULL,
+  PRIMARY KEY (file_id, line, col)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS refs (
   id INTEGER PRIMARY KEY,
   file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
@@ -353,6 +360,7 @@ export class IndexStore {
     const deleteImports = this.db.prepare("DELETE FROM imports WHERE file_id = ?");
     const deleteSections = this.db.prepare("DELETE FROM doc_sections WHERE file_id = ?");
     deleteSymbols.run(fileId);
+    this.db.prepare("DELETE FROM java_types WHERE file_id = ?").run(fileId);
     deleteRefs.run(fileId);
     deleteTypeUses.run(fileId);
     deleteImports.run(fileId);
@@ -362,6 +370,7 @@ export class IndexStore {
       `INSERT INTO symbols(file_id, name, name_lower, kind, container, qualified_name, line, col, end_line, end_col, signature, doc, modifiers)
        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
+    const insertType = this.db.prepare("INSERT OR REPLACE INTO java_types(file_id, line, col, declared_type) VALUES(?, ?, ?, ?)");
     for (const symbol of data.symbols) {
       insertSymbol.run(
         fileId,
@@ -378,6 +387,7 @@ export class IndexStore {
         symbol.doc ?? null,
         symbol.modifiers.join(","),
       );
+      if (symbol.declaredType) insertType.run(fileId, symbol.range.start.line, symbol.range.start.column, symbol.declaredType);
     }
 
     const insertRef = this.db.prepare(
@@ -399,6 +409,7 @@ export class IndexStore {
         continue;
       }
       insertedRefs++;
+      if (ref.localReceiverType !== undefined) insertType.run(fileId, ref.range.start.line, ref.range.start.column, ref.localReceiverType);
       insertRef.run(
         fileId,
         ref.name,
@@ -415,8 +426,15 @@ export class IndexStore {
     const insertTypeUse = this.db.prepare("INSERT INTO type_uses(file_id, name, name_lower, count) VALUES(?, ?, ?, ?)");
     for (const [nameLower, { name, count }] of typeUses) insertTypeUse.run(fileId, name, nameLower, count);
 
-    const insertImport = this.db.prepare("INSERT OR REPLACE INTO imports(file_id, module, items) VALUES(?, ?, ?)");
-    for (const imp of data.imports) insertImport.run(fileId, imp.module, JSON.stringify(imp.items));
+    // Several imports from the same package share a primary key. Keep every visible name.
+    const imported = new Map<string, Set<string>>();
+    for (const imp of data.imports) {
+      const items = imported.get(imp.module) ?? new Set<string>();
+      for (const item of imp.items) items.add(item);
+      imported.set(imp.module, items);
+    }
+    const insertImport = this.db.prepare("INSERT INTO imports(file_id, module, items) VALUES(?, ?, ?)");
+    for (const [module, items] of imported) insertImport.run(fileId, module, JSON.stringify([...items]));
 
     const insertSection = this.db.prepare(
       `INSERT INTO doc_sections(file_id, ordinal, level, title, title_lower, path, path_lower, line, end_line, content_start_line, content, content_lower)
@@ -539,6 +557,17 @@ export class IndexStore {
 
   symbolsByQualifiedName(qualifiedName: string): SymbolRow[] {
     return this.mapSymbols(this.db.prepare(`${SYMBOL_SELECT} WHERE s.qualified_name = ?`).all(qualifiedName));
+  }
+
+  javaTypeAt(position: { fileId: number; line: number; column: number }): string | undefined {
+    return this.db.prepare("SELECT declared_type FROM java_types WHERE file_id = ? AND line = ? AND col = ?")
+      .get(position.fileId, position.line, position.column)?.declared_type as string | undefined;
+  }
+
+  heritageOf(type: SymbolRow): RefRow[] {
+    return this.mapRefs(this.db.prepare(
+      `${REF_SELECT} WHERE r.file_id = ? AND r.container = ? AND r.kind IN ('extends', 'implements')`,
+    ).all(type.fileId, type.qualifiedName));
   }
 
   refsByName(nameLower: string, kinds: RefKind[]): RefRow[] {

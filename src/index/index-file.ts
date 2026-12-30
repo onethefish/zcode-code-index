@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readSourceFile } from "./source-file.js";
 import { ExtractRuntime } from "../extract/runtime.js";
 import { extractDocument, isDocLang } from "../extract/documents.js";
 import { EXTRACTORS } from "../extract/languages/index.js";
@@ -29,7 +29,13 @@ export async function indexFiles(files: IndexTaskFile[], engineFactory: () => Pr
   for (const file of files) {
     const started = performance.now();
     try {
-      const raw = await readFile(file.absPath);
+      const read = await readSourceFile(file.absPath, file.expectedPath ?? file.absPath, Math.min(file.maxBytes ?? MAX_PARSE_BYTES, MAX_PARSE_BYTES));
+      if ("skipped" in read) {
+        if (read.skipped === "unavailable") throw new Error("File unavailable during indexing");
+        results.push({ fileId: file.fileId, path: file.absPath, outcome: "skipped", bytes: 0, elapsedMs: 0 });
+        continue;
+      }
+      const { raw } = read;
       const bytes = raw.byteLength;
       if (bytes > MAX_PARSE_BYTES || looksBinary(raw)) {
         results.push({ fileId: file.fileId, path: file.absPath, outcome: "skipped", bytes, elapsedMs: 0 });

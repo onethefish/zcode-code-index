@@ -1,0 +1,5 @@
+# Git Bash and POSIX sh both need LF when these hooks are checked out on Windows.
+plugin/hooks/advise-* text eol=lf
+plugin/hooks/run-hook.cmd text eol=lf
+plugins/zcode-code-index/hooks/advise-* text eol=lf
+plugins/zcode-code-index/hooks/run-hook.cmd text eol=lf

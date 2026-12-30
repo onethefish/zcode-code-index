@@ -1,29 +1,28 @@
 # zcode-code-index
 
-ZCode 插件：为 ZCode 项目维护一份**持久的代码与文档索引**（符号、引用、调用关系，以及文档章节与正文关键词），以 MCP 工具暴露，并通过 skill 与 hooks 让 ZCode 在遇到“X 在哪定义 / 谁调用 X / 这个文件声明了什么 / 需求或设计文档里哪一节提到某关键词”这类问题时**主动查索引**，而不是 grep 或大范围 Explore。插件还注册只读探索子智能体 `code-index-explorer`，作为内置 Explore 的更优替代：它可直接调用全部索引工具，先查索引再按行精读。不依赖 IDEA。
+ZCode 项目代码与文档索引插件。用声明、引用、调用关系和源码片段回答“入口在哪”“谁调用它”“业务流程如何执行”。也能在配置、SQL 和前端文件中查找业务词。插件自带 MCP 工具、skill、hooks 和可选的只读探索角色，安装后无需修改全局提示词或个人协作设置。不依赖 IDEA。
+
+## 0.7.0
+
+- 新增 `read_symbol` 与 `search_text`，分别用于核对一个声明和查找项目文本。
+- 调用树严格计算节点数，每个调用点附置信度。Java 优先沿字段声明类型和可定位的继承关系查找方法。
+- 业务流程问题优先浅查主链。大纲可以仅返回指定类型及必要的父级。
+- 索引格式升级到 3。已启用的项目首次打开旧索引时会自动重建，期间结果可能不完整。项目开关保留。
+
+## 覆盖范围
 
 - 一个 ZCode 项目可以有**多个源文件夹**（见 ZCode「编辑项目」）；索引覆盖项目的全部源文件夹，开关、更新、删除均以项目为单位。
 - 解析：tree-sitter（Java、Kotlin、TypeScript / TSX / JavaScript、Python、Go）；文档直接按文本解析（Markdown `.md` / `.markdown` / `.mdx` 按 ATX 标题切分章节，纯文本 `.txt` 整文件作一节）。
 - 存储：Node 内置 `node:sqlite`，按项目落盘在 `~/.zcode/cli/plugins/data/zcode-code-index/`，跨会话复用、增量更新。
 - 架构参照 IntelliJ 文件索引的思路：可索引文件集 → 每文件 stamp（size/mtime/hash）→ 只处理脏文件 → 查询前先补齐（catch-up）。
 
-## 安装（手动，不自动注册）
+## 安装与使用
 
-仓库本身是一个本地目录 marketplace：
+需要 Node.js 24 或更高版本。仓库自带已打包目录 `plugins/zcode-code-index/`。在 ZCode 插件市场添加包含 `marketplace.json` 的仓库根目录，在 Personal 下安装 `zcode-code-index` 并新开会话。从源码构建时先运行 `npm ci` 和 `npm run verify`。
 
-1. `npm install && npm run build`（Node ≥ 24），产物在 `plugins/zcode-code-index/`。
-2. `npm run smoke` 做一次端到端冒烟。
-3. ZCode 中打开插件市场 → 添加 marketplace → 选择目录 `C:\Users\57172\github\zcode-code-index`（根目录含 `marketplace.json`）。
-4. 在 Personal 下安装 `zcode-code-index`，新开会话即生效。
-
-安装后：
-
-- MCP server `code-index` 随会话启动（`alwaysLoad`，不经过 ToolSearch 延迟加载）。
-- `SessionStart` hook 告知模型索引是否可用 / 是否仍在建立；`UserPromptSubmit` hook 在问题命中“调用链 / 引用 / 定义在哪”等关键词时追加提示。
-- `PreToolUse` / `PostToolUse` hook：派发 `Agent`/`Task` 子代理时，对普通子代理（可继承父会话 MCP 工具）自动追加 `[code-index subagent guidance]` 工具用法（已有标记时不重复）；`Explore` 子代理追加读取纪律 `[code-index explore guidance]`；本插件注册的 `code-index-explorer` 子代理提示原样保留（其系统提示已含完整索引规则），且这次派发计为使用过索引。会话/提示上下文与大范围搜索提醒都会引导优先派发 `code-index-explorer` 而不是 Explore。按会话统计索引工具使用情况，在主会话未先用索引时对连续的大范围 `Grep`/`Glob`/`Explore` 注入提醒（同一连续段不重复，使用索引工具后重置；已用过索引后再派发 Explore 不再提醒）；`PostToolUse` 在搜索命中大量文件（≥ 10 个文件或结果被截断）时补发提醒。
-- skill `code-index` 说明工具选择与规则。
-- 子智能体 `code-index-explorer`（见下文）。
-- 左侧主导航「索引管理」与右侧边栏启动器（或命令 `open-index-manager`）打开索引管理面板（ZCode 扩展视图）。
+- MCP server `code-index` 配置了 `alwaysLoad`。左侧主导航、右侧边栏启动器或命令 `open-index-manager` 可打开「索引管理」。
+- `SessionStart` 提示索引状态。`UserPromptSubmit` 识别定义、引用、调用链、文档和业务流程问题，例如“请帮我看看直播审核是如何执行的”。单独要求“执行 npm test”不会触发流程提示。
+- 连续两次大范围 Grep、Glob 或 Explore 未使用索引，或搜索结果涉及至少 10 个文件、发生截断时，hooks 最多提醒一次。调用任一索引工具会重置提醒。已使用索引后的 Explore 派发不计入连续次数。
 
 ## 索引管理（按项目开关，支持多源文件夹）
 
@@ -46,7 +45,9 @@ ZCode 插件：为 ZCode 项目维护一份**持久的代码与文档索引**（
 | 工具 | 回答的问题 | 关键参数 |
 | --- | --- | --- |
 | `search_symbol` | X 在哪定义、有哪些同名声明 | `query`（精确 → 前缀 → 包含）、`mode`、`kind`、`paths`、`limit`（默认 30）；命中精简为 `name`、去包名的 `container`、`file:line`、`signature` |
-| `get_file_structure` | 这个文件声明了什么（嵌套大纲、签名、文档首行）；文档文件返回嵌套标题大纲 | `file` |
+| `read_symbol` | 核实声明源码 | `name` + 可选 `container`、`kind`、`file`，或 `file` + `line`，可加 `column`。支持 `maxLines`、`maxChars` |
+| `search_text` | 查找字符串、配置键、SQL、前端文案等 | `query`、`paths`、`extensions`、`caseSensitive`、`limit`、`context`、`maxChars` |
+| `get_file_structure` | 嵌套声明或文档标题大纲 | `file`。源码默认 `detail: "full"` 包含签名和文档首行，`"minimal"` 只保留名称、种类、起止行及层级。`kinds: ["method"]` 保留方法及祖先。`declarations` 是全文件声明总数 |
 | `get_symbol_at` | 某行某列是什么符号、这个名字解析到哪个声明 | `file`、`line`、`column`（1-based） |
 | `find_references` | 谁引用 / 调用 / 继承 / 构造 / 注解了 X | `name`、`container`、`file`+`line`；返回 `references`（带 `confidence`）、`files`、`filesList`、`typeMentions`、`otherDeclarations` |
 | `analyze_calls` | 调用链：谁调用 X、X 调用了谁 | `name`、`direction: incoming\|outgoing`、`depth`、`maxNodes` |
@@ -54,16 +55,36 @@ ZCode 插件：为 ZCode 项目维护一份**持久的代码与文档索引**（
 | `search_file` | 按文件名找文件（遵守 .gitignore） | `pattern`（glob）、`paths`、`limit`；按目录分组返回 `folders[{dir, files}]` |
 | `index_status` | 索引进度、是否部分 / 过期 | 含 `docSections` 等统计 |
 
-每个结果都带 `index` 块：`partial: true` 表示仍在后台索引，结果可能不全；`stale: true` 表示文件列表较久未刷新。`confidence` 为 `low` / `medium` 的引用是按名字 + import / 包规则推断的，关键结论应 `Read` 对应位置确认。工具结果会被之后的每次请求重复携带，所以刻意精简，且 `search_symbol` / `search_docs` 的列表超过约 12k 字符时截掉尾部条目并在 `hint` 中提示收窄。
+## 示例与返回边界
+
+以“直播审核执行流程”为例，先复用已有入口。未知入口时可以搜索文案或路由，按命中文件定位处理方法。以下名称仅用于演示。
+
+```json
+{"query":"直播审核","paths":["src"],"extensions":["vue","ts","java"],"context":1,"limit":5}
+```
+
+找到入口后，先调用 `analyze_calls` 查看直接下游。用 `read_symbol` 核对关键判断和状态变化，遇到缺口再查下一层。回答标注 `file:line` 和未确认项。
+
+```json
+{"name":"execute","container":"AuditService","direction":"outgoing","depth":1,"maxNodes":12}
+```
+
+```json
+{"file":"src/AuditService.java","line":42,"maxLines":60,"maxChars":4000}
+```
+
+- **声明源码**　`read_symbol` 返回 `symbol`、`source`、实际 `startLine` / `endLine` 及 `truncated`。位置从 1 开始，声明结束列为开区间。按语法节点截取，去除文件 BOM，CRLF 转 LF。默认最多 120 行，上限 400 行。位置匹配最内层声明，多个候选时只给候选和签名。内容哈希与索引不一致时拒绝返回源码，并安排刷新。
+- **文本搜索**　`search_text` 按文件清单顺序扫描 UTF-8 文本，不建全文库。单行字面量最长 256 个字符，默认忽略大小写，每行仅返回首次命中的行列和片段。可用 `paths` 限目录或文件，`extensions` 如 `["sql","yml"]`。默认 30 行命中，上限 200 行。前后文 `context` 各 0–5 行。每次最多检查 5000 个文件或读取 64 MiB，`scanned` 为检查数，`skipped` 记录跳过原因，`reasons` 标注 `limit`、`maxChars`、`scanBudget` 或 `lineClipped`。结果不承诺全库命中总数。
+- **输出体积**　两项新工具默认限制为 8000 个字符，`maxChars` 可选 512–24000，按紧凑 JSON 的 UTF-16 长度计算，包含元数据和转义。结果被截断时优先缩小范围。`search_symbol` / `search_docs` 保留约 12k 字符的列表预算。
+- **调用与证据**　`maxNodes` 含根、递归叶和文件级节点，默认 200，上限 1000。每个 `via` 调用点有 `confidence`。静态推断无法确认运行时分派。外部基类缺失可能导致链路不完整，特别是 medium / low 的关系要核实。留意 `index.partial`（仍在索引）和 `index.stale`（清单较久未刷新）。
 
 ## 子智能体 `code-index-explorer`
 
 插件在 `agents/code-index-explorer.md` 中定义了一个只读探索子智能体，安装并启用插件后自动注册：规范名 `zcode-code-index:code-index-explorer`，没有同名冲突时也提供裸名别名 `code-index-explorer`（`Agent` 工具的 `subagent_type` 两者都可传）。
 
-- **定位**：内置 Explore 的更优替代。Explore 的子会话没有 code-index MCP 工具，只能 grep/glob/整文件读取；`code-index-explorer` 的工具白名单包含全部 8 个索引工具以及 `Read`、`Grep`、`Glob`、`Bash`、`TodoWrite`、`ToolSearch`、`DeferredToolCall`，先查索引精确拿到符号 / 引用 / 调用链 / 文档章节，再按行精读核实。
-- **提示词**：系统提示写明工具选择表、先查索引再精读的工作流程、`confidence` 核实、`partial` / `stale` / `disabled` 处理、只读边界与精简报告格式；`description` 直接标注“作为内置 Explore 的更优替代”，供主智能体在选择子智能体时看到。
-- **模型与上下文**：不固定 `model`，继承父会话模型；`injectAgentsMd: false`（与内置 Explore 一致，不注入 AGENTS.md）；`maxTurns: 16`；没有写入/编辑工具，Bash 仅限只读命令（提示词约束）。
-- **协作**：主会话派发它时 hooks 不修改提示、不注入提醒，并把这次派发计为索引使用；SessionStart / UserPromptSubmit 上下文与大范围搜索提醒都引导优先使用它、其次才回退 Explore（Explore 仍会得到读取纪律指引）。
+- 可直接使用全部 10 个索引工具，继承父会话模型，`injectAgentsMd: false`，`maxTurns: 16`。只读探索，Bash 限只读操作。
+- 简单问题直接回答。委派时保留用户指定的角色，带上已知证据、文件范围和一个待核实问题。主链足以回答时停止，避免重复读大纲或连续切片通读。
+- 派发 `code-index-explorer` 计为索引使用，hooks 保持提示原样。内置 Explore 无索引工具，仅收到读取范围提示。其他角色得到简短的工具建议，同一标记不重复追加。插件不自动派发任务或更换角色。
 - **索引被关闭时**：工具返回 `disabled: true` / `state: "disabled"`，它会在报告中说明并回退到常规只读搜索（此时也可改用 Explore）。
 
 ## 工作方式
@@ -90,9 +111,9 @@ ZCode 会话启动
 ## 限制
 
 - tree-sitter 不做类型检查：同名符号靠 `container` / 文件 / 行号消歧；跨语言（例如 Kotlin 调 Java）的解析只在同一语言家族规则内推断。
-- 代码只索引声明级元素：参数、函数内局部变量、字符串字面量不在索引内，这类问题仍用 grep。文档按章节整段索引标题与正文，可被 `search_docs` 按子串（不区分大小写，支持中文）命中；只覆盖 Markdown/MDX 与纯文本，PDF、Word 等二进制文档不在索引内。
+- 代码只索引声明级元素：参数、函数内局部变量、字符串字面量不在索引内，这类问题可用 `search_text` 限定范围查找。文档按章节整段索引标题与正文，可被 `search_docs` 按子串（不区分大小写，支持中文）命中；只覆盖 Markdown/MDX 与纯文本，PDF、Word 等二进制文档不在索引内。
 - 文档标题按 Markdown ATX 标题（`#` … `######`）切分，忽略围栏代码块、HTML 注释和文件开头 YAML front matter 内的 `#`；Setext 标题（下划线式）不识别。
-- 单文件 > 2.5 MB 不索引；二进制文件跳过。
+- 两项新工具共用最近扫描的文件清单和单文件 2,500,000 字节上限。Git 通过 `ls-files` 列出已跟踪及未被忽略的未跟踪文件，非 Git 或 Git 不可用时按内置忽略目录遍历。新建文件或忽略规则变化可能要等下一轮扫描。拒绝越界路径，跳过链接重定向、非普通文件、二进制及无效 UTF-8。
 - 首次打开大仓库需要几十秒到几分钟（ZCode 仓库 9.5k 文件约 15 s），期间查询返回部分结果。
 - TypeScript 编译器精确解析（Phase 2）尚未实现。
 
@@ -105,7 +126,7 @@ ZCode 会话启动
 | `npm run build` | esbuild 打包 MCP server、worker 与扩展入口，复制语法 WASM 与面板页面，组装 `plugins/zcode-code-index/` |
 | `npm run smoke` | 对构建产物做端到端冒烟（stdio JSON-RPC、真实 worker、重启复用、按项目禁用开关、Session/UserPrompt/PreToolUse/PostToolUse 四类 hook） |
 | `npm run bench -- <projectDir> [--keep]` | 对真实仓库计时冷启动与查询；`BENCH_QUERIES` 可传 JSON 查询列表 |
-| `npm run verify` | typecheck + test + build |
+| `npm run verify` | typecheck + test + build + smoke |
 
 目录：`src/extract`（语言提取器与文档提取器 `documents.ts`）、`src/index`（文件集、流水线、存储、worker 池、索引摘要、跨进程控制文件）、`src/query`（定位与引用解析、文档章节匹配 `docs.ts`）、`src/mcp`（工具、hook 子命令、运行时开关、入口）、`src/admin`（索引管理服务：列表 / 开关 / 更新 / 删除）、`src/config`（按项目开关）、`src/projects`（项目登记表）、`src/extension`（ZCode 扩展入口）、`plugin/`（插件静态文件：manifest、skill、子智能体 `agents/code-index-explorer.md`、hooks、管理面板页面）、`scripts/`（构建、冒烟、基准）。
 

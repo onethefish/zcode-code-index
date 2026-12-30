@@ -46,6 +46,8 @@ export interface SymbolDef {
   range: Range;
   /** Single-line declaration signature (modifiers + name + parameters / type), <= 200 chars. */
   signature: string;
+  /** Erased declared field type from the syntax tree, independent of signature truncation. */
+  declaredType?: string;
   /** First sentence of the leading doc comment when present. */
   doc?: string;
   /** Subset of: static abstract final async export public protected private override readonly declare. */
@@ -67,6 +69,8 @@ export interface Ref {
   range: Range;
   /** Textual receiver for member access (`obj` in `obj.foo()`), '' otherwise. */
   receiver: string;
+  /** A local binding shadows fields, even if its type cannot be inferred (""). */
+  localReceiverType?: string;
   /** qualifiedName of the innermost enclosing declaration, '' at top level. */
   container: string;
 }
