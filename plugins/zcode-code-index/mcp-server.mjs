@@ -34053,7 +34053,9 @@ ${resolved.roots.join("\n")}`;
 // src/mcp/hooks.ts
 var SYMBOL_PROMPT_TRIGGERS = /(定义|在哪(声明|定义|实现|用到)|谁(调用|使用|引用|实现|继承)|调用(链|关系|者|树|图|栈)|被谁调用|引用|实现类|子类|父类|继承|符号|跳转|大纲|函数结构|类结构|依赖关系|\b(definition|defined|declare[ds]?|where is|who calls?|callers?|callee|call[- ]?(chain|graph|hierarch|tree|stack)|references?|usages?|us(es|ed by)|implements|extends|subclass|inherit|symbol|outline|go to)\b)/i;
 var DOC_PROMPT_TRIGGERS = /(文档|需求|prd|readme|规范|设计稿|设计文档|说明文档|方案文档|需求文档|研发文档|接口文档|wiki|\b(docs?|documentation|requirements?|specs?|design[- ]docs?|readme)\b)/i;
-var TOOL_POINTER = "Query the index before grep, Read or Explore: search_symbol finds declarations (then analyze_calls / find_references for calls and usages), search_docs searches Markdown and plain-text docs, get_file_structure gives a file's line ranges so you Read only those. Before dispatching an Explore subagent, locate the relevant files with the index and pass concrete paths and line ranges in the prompt; Explore child sessions cannot call code-index tools.";
+var TOOL_POINTER = "Query the index before grep, Read or Explore: search_symbol finds declarations (then analyze_calls / find_references for calls and usages), search_docs searches Markdown and plain-text docs, get_file_structure gives a file's line ranges so you Read only those. For exploration, prefer the code-index-explorer subagent (it can call code-index tools itself) over Explore; if you dispatch Explore, locate the relevant files with the index first and pass concrete paths and line ranges in the prompt (Explore child sessions cannot call code-index tools).";
+var INDEX_EXPLORER_AGENT_NAME = "code-index-explorer";
+var INDEX_EXPLORER_AGENT_CANONICAL_NAME = "zcode-code-index:code-index-explorer";
 var INDEX_TOOL_NAMES = /* @__PURE__ */ new Set([
   "search_symbol",
   "get_file_structure",
@@ -34136,7 +34138,7 @@ function toolHookOutput(kind, payload, cwd, dataDir, env) {
   const toolInput = payload.tool_input;
   const toolUseId = typeof payload.tool_use_id === "string" ? payload.tool_use_id : "";
   if (kind === "pre-tool") {
-    if (isIndexTool(toolName)) {
+    if (isIndexTool(toolName) || isIndexExplorerDispatch(toolName, toolInput)) {
       updateWatchState(dataDir, sessionId, cwd, (state) => {
         if (!toolUseId || state.lastIndexToolUseId !== toolUseId) state.indexCalls += 1;
         state.lastIndexToolUseId = toolUseId || void 0;
@@ -34207,7 +34209,7 @@ function promptContext(project, dataDir, symbols, docs) {
     const how = ready ? "Start with search_docs to find matching documentation sections (heading paths, line numbers, snippets); use get_file_structure for a document's heading outline." : "The index for this workspace is still being built; query index_status first, then use search_docs once filesPending is low (call it now if you cannot wait: results are marked partial).";
     parts2.push(`This question is about documentation content (requirements, design docs, PRDs, READMEs). ${how}`);
   }
-  return `[code-index] ${parts2.join(" ")} Fall back to grep only when the index has no answer. When delegating to Explore, locate the files with the index first and pass concrete paths/line ranges (Explore child sessions cannot call code-index tools).`;
+  return `[code-index] ${parts2.join(" ")} Fall back to grep only when the index has no answer. To delegate exploration, prefer the code-index-explorer subagent (it has code-index tools); when delegating to Explore (no code-index tools), locate the files with the index first and pass concrete paths/line ranges (Explore child sessions cannot call code-index tools).`;
 }
 function isIndexTool(toolName) {
   const base = toolName.startsWith("mcp__") ? toolName.slice(toolName.lastIndexOf("__") + 2) : toolName;
@@ -34232,6 +34234,15 @@ ${guidance}` };
 function isExploreSubagentInput(input2) {
   const subtype = typeof input2.subagent_type === "string" ? input2.subagent_type.trim().toLowerCase() : "";
   return subtype === "explore";
+}
+function isIndexExplorerDispatch(toolName, toolInput) {
+  if (!isAgentTool(toolName)) return false;
+  const input2 = asRecord(toolInput);
+  return input2 !== void 0 && isIndexExplorerSubagentInput(input2);
+}
+function isIndexExplorerSubagentInput(input2) {
+  const subtype = typeof input2.subagent_type === "string" ? input2.subagent_type.trim().toLowerCase() : "";
+  return subtype === INDEX_EXPLORER_AGENT_NAME || subtype === INDEX_EXPLORER_AGENT_CANONICAL_NAME;
 }
 function detectBroadTool(toolName, toolInput, cwd) {
   if (toolName === "Grep" || toolName === "Glob") {
@@ -34288,7 +34299,7 @@ function broadReminder(broad, phase, largeResult, indexCalls) {
   const what = broad.kind === "explore" ? "Explore dispatch" : `${broad.label} search`;
   const withoutIndex = indexCalls === 0 ? "without using the workspace index in this session" : "without querying the code index since your last index query";
   const intro = phase === "post" ? `[code-index] That broad ${what}${largeResult ? " touched many files" : ""} ran ${withoutIndex}.` : `[code-index] You are about to run a broad ${what} ${withoutIndex}.`;
-  const exploreNote = broad.kind === "explore" ? " Locate the relevant files and line ranges with the code index first, then pass them in the Explore prompt (Explore child sessions cannot call code-index tools)." : "";
+  const exploreNote = broad.kind === "explore" ? " Prefer the code-index-explorer subagent over Explore (it can call code-index tools itself). If you dispatch Explore, locate the relevant files and line ranges with the code index first, then pass them in the prompt (Explore child sessions cannot call code-index tools)." : "";
   return `${intro}${exploreNote} Prefer the code-index tools first: search_symbol / get_symbol_at for definitions, find_references for usages, analyze_calls for call chains, search_docs for Markdown/plain-text documentation, search_file for git-aware filename globs. Results carry an \`index\` block (partial/stale). Fall back to grep/Read only when the index cannot answer (locals, string literals, unsupported files) or tools return state "disabled".`;
 }
 function readSessionId(payload, env, cwd) {
@@ -44142,7 +44153,7 @@ function clamp(value, min, max) {
 }
 
 // src/mcp/main.ts
-var VERSION = true ? "0.5.4" : "0.1.0-dev";
+var VERSION = true ? "0.6.0" : "0.1.0-dev";
 async function main() {
   const args2 = process.argv.slice(2);
   if (args2[0] === "hook") {

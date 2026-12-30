@@ -1,6 +1,6 @@
 # zcode-code-index
 
-ZCode 插件：为 ZCode 项目维护一份**持久的代码与文档索引**（符号、引用、调用关系，以及文档章节与正文关键词），以 MCP 工具暴露，并通过 skill 与 hooks 让 ZCode 在遇到“X 在哪定义 / 谁调用 X / 这个文件声明了什么 / 需求或设计文档里哪一节提到某关键词”这类问题时**主动查索引**，而不是 grep 或大范围 Explore。不依赖 IDEA。
+ZCode 插件：为 ZCode 项目维护一份**持久的代码与文档索引**（符号、引用、调用关系，以及文档章节与正文关键词），以 MCP 工具暴露，并通过 skill 与 hooks 让 ZCode 在遇到“X 在哪定义 / 谁调用 X / 这个文件声明了什么 / 需求或设计文档里哪一节提到某关键词”这类问题时**主动查索引**，而不是 grep 或大范围 Explore。插件还注册只读探索子智能体 `code-index-explorer`，作为内置 Explore 的更优替代：它可直接调用全部索引工具，先查索引再按行精读。不依赖 IDEA。
 
 - 一个 ZCode 项目可以有**多个源文件夹**（见 ZCode「编辑项目」）；索引覆盖项目的全部源文件夹，开关、更新、删除均以项目为单位。
 - 解析：tree-sitter（Java、Kotlin、TypeScript / TSX / JavaScript、Python、Go）；文档直接按文本解析（Markdown `.md` / `.markdown` / `.mdx` 按 ATX 标题切分章节，纯文本 `.txt` 整文件作一节）。
@@ -20,8 +20,9 @@ ZCode 插件：为 ZCode 项目维护一份**持久的代码与文档索引**（
 
 - MCP server `code-index` 随会话启动（`alwaysLoad`，不经过 ToolSearch 延迟加载）。
 - `SessionStart` hook 告知模型索引是否可用 / 是否仍在建立；`UserPromptSubmit` hook 在问题命中“调用链 / 引用 / 定义在哪”等关键词时追加提示。
-- `PreToolUse` / `PostToolUse` hook：派发 `Agent`/`Task` 子代理时，仅对普通子代理（可继承父会话 MCP 工具）自动追加 `[code-index subagent guidance]` 工具用法（已有标记时不重复）；`Explore` 子代理的提示原样保留、不注入任何 code-index 指引。按会话统计索引工具使用情况，在主会话未先用索引时对连续的大范围 `Grep`/`Glob`/`Explore` 注入提醒（同一连续段不重复，使用索引工具后重置；已用过索引后再派发 Explore 不再提醒）；`PostToolUse` 在搜索命中大量文件（≥ 10 个文件或结果被截断）时补发提醒。
+- `PreToolUse` / `PostToolUse` hook：派发 `Agent`/`Task` 子代理时，对普通子代理（可继承父会话 MCP 工具）自动追加 `[code-index subagent guidance]` 工具用法（已有标记时不重复）；`Explore` 子代理追加读取纪律 `[code-index explore guidance]`；本插件注册的 `code-index-explorer` 子代理提示原样保留（其系统提示已含完整索引规则），且这次派发计为使用过索引。会话/提示上下文与大范围搜索提醒都会引导优先派发 `code-index-explorer` 而不是 Explore。按会话统计索引工具使用情况，在主会话未先用索引时对连续的大范围 `Grep`/`Glob`/`Explore` 注入提醒（同一连续段不重复，使用索引工具后重置；已用过索引后再派发 Explore 不再提醒）；`PostToolUse` 在搜索命中大量文件（≥ 10 个文件或结果被截断）时补发提醒。
 - skill `code-index` 说明工具选择与规则。
+- 子智能体 `code-index-explorer`（见下文）。
 - 左侧主导航「索引管理」与右侧边栏启动器（或命令 `open-index-manager`）打开索引管理面板（ZCode 扩展视图）。
 
 ## 索引管理（按项目开关，支持多源文件夹）
@@ -54,6 +55,16 @@ ZCode 插件：为 ZCode 项目维护一份**持久的代码与文档索引**（
 | `index_status` | 索引进度、是否部分 / 过期 | 含 `docSections` 等统计 |
 
 每个结果都带 `index` 块：`partial: true` 表示仍在后台索引，结果可能不全；`stale: true` 表示文件列表较久未刷新。`confidence` 为 `low` / `medium` 的引用是按名字 + import / 包规则推断的，关键结论应 `Read` 对应位置确认。工具结果会被之后的每次请求重复携带，所以刻意精简，且 `search_symbol` / `search_docs` 的列表超过约 12k 字符时截掉尾部条目并在 `hint` 中提示收窄。
+
+## 子智能体 `code-index-explorer`
+
+插件在 `agents/code-index-explorer.md` 中定义了一个只读探索子智能体，安装并启用插件后自动注册：规范名 `zcode-code-index:code-index-explorer`，没有同名冲突时也提供裸名别名 `code-index-explorer`（`Agent` 工具的 `subagent_type` 两者都可传）。
+
+- **定位**：内置 Explore 的更优替代。Explore 的子会话没有 code-index MCP 工具，只能 grep/glob/整文件读取；`code-index-explorer` 的工具白名单包含全部 8 个索引工具以及 `Read`、`Grep`、`Glob`、`Bash`、`TodoWrite`、`ToolSearch`、`DeferredToolCall`，先查索引精确拿到符号 / 引用 / 调用链 / 文档章节，再按行精读核实。
+- **提示词**：系统提示写明工具选择表、先查索引再精读的工作流程、`confidence` 核实、`partial` / `stale` / `disabled` 处理、只读边界与精简报告格式；`description` 直接标注“作为内置 Explore 的更优替代”，供主智能体在选择子智能体时看到。
+- **模型与上下文**：不固定 `model`，继承父会话模型；`injectAgentsMd: false`（与内置 Explore 一致，不注入 AGENTS.md）；`maxTurns: 16`；没有写入/编辑工具，Bash 仅限只读命令（提示词约束）。
+- **协作**：主会话派发它时 hooks 不修改提示、不注入提醒，并把这次派发计为索引使用；SessionStart / UserPromptSubmit 上下文与大范围搜索提醒都引导优先使用它、其次才回退 Explore（Explore 仍会得到读取纪律指引）。
+- **索引被关闭时**：工具返回 `disabled: true` / `state: "disabled"`，它会在报告中说明并回退到常规只读搜索（此时也可改用 Explore）。
 
 ## 工作方式
 
@@ -96,7 +107,7 @@ ZCode 会话启动
 | `npm run bench -- <projectDir> [--keep]` | 对真实仓库计时冷启动与查询；`BENCH_QUERIES` 可传 JSON 查询列表 |
 | `npm run verify` | typecheck + test + build |
 
-目录：`src/extract`（语言提取器与文档提取器 `documents.ts`）、`src/index`（文件集、流水线、存储、worker 池、索引摘要、跨进程控制文件）、`src/query`（定位与引用解析、文档章节匹配 `docs.ts`）、`src/mcp`（工具、hook 子命令、运行时开关、入口）、`src/admin`（索引管理服务：列表 / 开关 / 更新 / 删除）、`src/config`（按项目开关）、`src/projects`（项目登记表）、`src/extension`（ZCode 扩展入口）、`plugin/`（插件静态文件：manifest、skill、hooks、管理面板页面）、`scripts/`（构建、冒烟、基准）。
+目录：`src/extract`（语言提取器与文档提取器 `documents.ts`）、`src/index`（文件集、流水线、存储、worker 池、索引摘要、跨进程控制文件）、`src/query`（定位与引用解析、文档章节匹配 `docs.ts`）、`src/mcp`（工具、hook 子命令、运行时开关、入口）、`src/admin`（索引管理服务：列表 / 开关 / 更新 / 删除）、`src/config`（按项目开关）、`src/projects`（项目登记表）、`src/extension`（ZCode 扩展入口）、`plugin/`（插件静态文件：manifest、skill、子智能体 `agents/code-index-explorer.md`、hooks、管理面板页面）、`scripts/`（构建、冒烟、基准）。
 
 详细设计见 [docs/architecture.md](docs/architecture.md)，产品规则与验收见 [docs/spec.md](docs/spec.md)。
 

@@ -78,6 +78,7 @@ const staticFiles = [
   ["hooks/advise-tool-post", "plugin/hooks/advise-tool-post"],
   ["extension-view-index-manager.js", "plugin/extension-view-index-manager.js"],
   ["skills/code-index/SKILL.md", "plugin/skills/code-index/SKILL.md"],
+  ["agents/code-index-explorer.md", "plugin/agents/code-index-explorer.md"],
   ["README.md", "README.md"],
   ["LICENSE", "LICENSE"],
 ];

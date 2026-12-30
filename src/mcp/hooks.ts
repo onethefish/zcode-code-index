@@ -28,7 +28,11 @@ const DOC_PROMPT_TRIGGERS =
 
 const TOOL_POINTER =
   "Query the index before grep, Read or Explore: search_symbol finds declarations (then analyze_calls / find_references for calls and usages), search_docs searches Markdown and plain-text docs, get_file_structure gives a file's line ranges so you Read only those. " +
-  "Before dispatching an Explore subagent, locate the relevant files with the index and pass concrete paths and line ranges in the prompt; Explore child sessions cannot call code-index tools.";
+  "For exploration, prefer the code-index-explorer subagent (it can call code-index tools itself) over Explore; if you dispatch Explore, locate the relevant files with the index first and pass concrete paths and line ranges in the prompt (Explore child sessions cannot call code-index tools).";
+
+/** The plugin's own read-only exploration subagent: bare alias and canonical plugin-qualified name. */
+export const INDEX_EXPLORER_AGENT_NAME = "code-index-explorer";
+export const INDEX_EXPLORER_AGENT_CANONICAL_NAME = "zcode-code-index:code-index-explorer";
 
 const INDEX_TOOL_NAMES = new Set([
   "search_symbol",
@@ -161,7 +165,10 @@ function toolHookOutput(
   const toolUseId = typeof payload.tool_use_id === "string" ? payload.tool_use_id : "";
 
   if (kind === "pre-tool") {
-    if (isIndexTool(toolName)) {
+    // The dedicated code-index-explorer subagent queries the index on the session's behalf,
+    // so dispatching it counts as index use; its own system prompt already carries the full
+    // index instructions, so no prompt guidance is appended to it.
+    if (isIndexTool(toolName) || isIndexExplorerDispatch(toolName, toolInput)) {
       updateWatchState(dataDir, sessionId, cwd, (state) => {
         if (!toolUseId || state.lastIndexToolUseId !== toolUseId) state.indexCalls += 1;
         state.lastIndexToolUseId = toolUseId || undefined;
@@ -251,7 +258,7 @@ function promptContext(project: ResolvedProject, dataDir: string | undefined, sy
       : "The index for this workspace is still being built; query index_status first, then use search_docs once filesPending is low (call it now if you cannot wait: results are marked partial).";
     parts.push(`This question is about documentation content (requirements, design docs, PRDs, READMEs). ${how}`);
   }
-  return `[code-index] ${parts.join(" ")} Fall back to grep only when the index has no answer. When delegating to Explore, locate the files with the index first and pass concrete paths/line ranges (Explore child sessions cannot call code-index tools).`;
+  return `[code-index] ${parts.join(" ")} Fall back to grep only when the index has no answer. To delegate exploration, prefer the code-index-explorer subagent (it has code-index tools); when delegating to Explore (no code-index tools), locate the files with the index first and pass concrete paths/line ranges (Explore child sessions cannot call code-index tools).`;
 }
 
 function isIndexTool(toolName: string): boolean {
@@ -278,6 +285,17 @@ function withSubagentGuidance(toolInput: unknown): Record<string, unknown> | und
 function isExploreSubagentInput(input: Record<string, unknown>): boolean {
   const subtype = typeof input.subagent_type === "string" ? input.subagent_type.trim().toLowerCase() : "";
   return subtype === "explore";
+}
+
+function isIndexExplorerDispatch(toolName: string, toolInput: unknown): boolean {
+  if (!isAgentTool(toolName)) return false;
+  const input = asRecord(toolInput);
+  return input !== undefined && isIndexExplorerSubagentInput(input);
+}
+
+function isIndexExplorerSubagentInput(input: Record<string, unknown>): boolean {
+  const subtype = typeof input.subagent_type === "string" ? input.subagent_type.trim().toLowerCase() : "";
+  return subtype === INDEX_EXPLORER_AGENT_NAME || subtype === INDEX_EXPLORER_AGENT_CANONICAL_NAME;
 }
 
 function detectBroadTool(toolName: string, toolInput: unknown, cwd: string): BroadTool | undefined {
@@ -353,7 +371,7 @@ function broadReminder(broad: BroadTool, phase: "pre" | "post", largeResult: boo
       : `[code-index] You are about to run a broad ${what} ${withoutIndex}.`;
   const exploreNote =
     broad.kind === "explore"
-      ? " Locate the relevant files and line ranges with the code index first, then pass them in the Explore prompt (Explore child sessions cannot call code-index tools)."
+      ? " Prefer the code-index-explorer subagent over Explore (it can call code-index tools itself). If you dispatch Explore, locate the relevant files and line ranges with the code index first, then pass them in the prompt (Explore child sessions cannot call code-index tools)."
       : "";
   return (
     `${intro}${exploreNote} Prefer the code-index tools first: search_symbol / get_symbol_at for definitions, find_references for usages, ` +

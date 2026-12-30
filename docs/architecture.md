@@ -11,7 +11,7 @@
 ## 分层与依赖方向
 
 ```
-plugin/            静态清单与提示层（manifest、.mcp.json、hooks.json、skill、扩展视图页面）
+plugin/            静态清单与提示层（manifest、.mcp.json、hooks.json、skill、子智能体 agents/、扩展视图页面）
 src/mcp            会话进程：MCP server（8 个工具）、运行时开关 / 控制文件、hook 子命令
 src/extension      ZCode 扩展入口（activate/deactivate、视图工具、命令）
    │ 依赖
@@ -121,12 +121,13 @@ indexing (runIndexing)
 ## 主动使用层
 
 - `.mcp.json` 中 `alwaysLoad: true`：工具不进入 ToolSearch 延迟加载。
-- skill `code-index`：工具选择表、规则（先查索引、消歧、partial/stale、confidence 限制、代码仅声明级、文档关键词用 `search_docs`）。
-- `SessionStart`：根据索引库是否存在提示“索引可用 / 正在建立”，并同时指向代码工具与 `search_docs`。
+- 子智能体 `agents/code-index-explorer.md`：只读探索子智能体，工具白名单为 8 个索引工具 + Read / Grep / Glob / Bash / TodoWrite / ToolSearch / DeferredToolCall，继承父模型、`injectAgentsMd: false`、`maxTurns: 16`；系统提示内置工具选择、按行精读、confidence 核实、disabled 回退与报告格式，定位为 Explore 的更优替代。插件启用后由 ZCode 注册为 `zcode-code-index:code-index-explorer`（无冲突时有裸名 `code-index-explorer`）。
+- skill `code-index`：工具选择表、规则（先查索引、消歧、partial/stale、confidence 限制、代码仅声明级、文档关键词用 `search_docs`）与子智能体派发指引（优先 `code-index-explorer`，Explore 需先给精确路径与行号范围）。
+- `SessionStart`：根据索引库是否存在提示“索引可用 / 正在建立”，并同时指向代码工具、`search_docs` 与优先派发 `code-index-explorer`。
 - `UserPromptSubmit`：问题命中调用链 / 引用 / 定义关键词，或命中文档 / 需求 / PRD / README 等文档关键词时追加 `additionalContext`。
 - `PreToolUse`（matcher `Grep|Glob|Explore|Agent|Task|mcp__.*code-index.*`）：
-  - 任一个 code-index MCP 工具调用 → 重置本会话连续未使用索引计数与提醒标记；
-  - `Agent` / `Task` 派发 → 通过 `updatedInput` 在子代理 `prompt` 末尾追加固定指引（`[code-index subagent guidance]` 标记，已有不重复），子代理不依赖自身 hook 即可看到指引；该 hook 同时注册在工具事件上，子代理会话中的工具调用（宿主同样触发插件 hook 时）沿用同一套提醒与统计；
+  - 任一个 code-index MCP 工具调用，或派发 `code-index-explorer` 子智能体（裸名 / 规范名）→ 重置本会话连续未使用索引计数与提醒标记（派发专用探索子智能体视为使用过索引，且不改写其提示）；
+  - `Agent` / `Task` 派发 → 对其他子代理通过 `updatedInput` 在 `prompt` 末尾追加固定指引（`[code-index subagent guidance]` 标记，已有不重复；Explore 追加读取纪律 `[code-index explore guidance]`），子代理不依赖自身 hook 即可看到指引；该 hook 同时注册在工具事件上，子代理会话中的工具调用（宿主同样触发插件 hook 时）沿用同一套提醒与统计；
   - 工作区/目录级 `Grep`/`Glob` 或 `Explore` 派发 → 递增连续未使用索引计数（单文件路径及 `node_modules`/`.git`/`dist` 等未索引目录不计），达到 2 次且当前连续段未提醒 → 注入一次 `additionalContext` 提醒；同一连续段不重复，直到再次使用索引工具后重置。
 - `PostToolUse`（matcher `Grep|Glob`）：返回 `numFiles >= 10` 或 `truncated: true` 且当前连续段尚未提醒时补发一次提醒。
 - hooks 为 POSIX sh：`run-hook.cmd`（cmd/sh 多语言启动器）→ `advise-*` 脚本 → 有 `node` 时调用 `mcp-server.mjs hook …`，否则 `advise-session` / `advise-prompt` 输出静态提示、`advise-tool-pre` / `advise-tool-post` 静默；任何失败都静默放行（`onError: allow`，退出码 0）。

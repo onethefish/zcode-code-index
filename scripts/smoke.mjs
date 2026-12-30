@@ -118,6 +118,16 @@ const started = Date.now();
 const text = (result) => JSON.parse(result.content[0].text);
 
 try {
+  const pluginRoot = join(root, "plugins", "zcode-code-index");
+  const builtManifest = JSON.parse(await readFile(join(pluginRoot, ".zcode-plugin", "plugin.json"), "utf8"));
+  const agentMarkdown = await readFile(join(pluginRoot, "agents", "code-index-explorer.md"), "utf8").catch(() => "");
+  check(
+    builtManifest.agents === "agents" &&
+      /^---\r?\n[\s\S]*name: code-index-explorer[\s\S]*\r?\n---/.test(agentMarkdown) &&
+      agentMarkdown.includes("mcp__plugin_zcode-code-index_code-index__search_symbol"),
+    "bundled code-index-explorer subagent ships with the plugin",
+  );
+
   const init = await request("initialize", {
     protocolVersion: "2025-06-18",
     capabilities: {},
@@ -266,7 +276,12 @@ try {
     p.stdin.end(`${JSON.stringify({ cwd: project })}\n`);
   });
   const sessionJson = JSON.parse(sessionOut);
-  check(sessionJson.hookSpecificOutput?.hookEventName === "SessionStart" && /index is available/.test(sessionJson.hookSpecificOutput.additionalContext), "hook session-start emits context");
+  check(
+    sessionJson.hookSpecificOutput?.hookEventName === "SessionStart" &&
+      /index is available/.test(sessionJson.hookSpecificOutput.additionalContext) &&
+      /code-index-explorer/.test(sessionJson.hookSpecificOutput.additionalContext),
+    "hook session-start emits context and points at code-index-explorer",
+  );
 
   const promptOut = await new Promise((done) => {
     const p = spawn(process.execPath, [serverPath, "hook", "prompt"], { env: hookEnv, stdio: ["pipe", "pipe", "pipe"] });
@@ -356,6 +371,23 @@ try {
       !explorePre.hookSpecificOutput?.additionalContext,
     "hook pre-tool appends reading guidance to Explore dispatches",
   );
+
+  const explorerPreOut = await new Promise((done) => {
+    const p = spawn(process.execPath, [serverPath, "hook", "pre-tool"], { env: hookEnv, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", (c) => (out += String(c)));
+    p.on("close", () => done(out));
+    p.stdin.end(
+      `${JSON.stringify({
+        cwd: project,
+        session_id: "smoke-index-explorer",
+        tool_name: "Agent",
+        tool_use_id: "call-smoke-index-explorer",
+        tool_input: { description: "explore with index", prompt: "Where is alpha defined?", subagent_type: "code-index-explorer" },
+      })}\n`,
+    );
+  });
+  check(explorerPreOut.trim() === "", "hook pre-tool leaves code-index-explorer dispatch prompts untouched");
 
   const postOut = await new Promise((done) => {
     const p = spawn(process.execPath, [serverPath, "hook", "post-tool"], { env: hookEnv, stdio: ["pipe", "pipe", "pipe"] });

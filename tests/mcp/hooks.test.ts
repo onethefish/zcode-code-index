@@ -4,7 +4,13 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setProjectEnabledByKey } from "../../src/config/project-settings.js";
-import { EXPLORE_GUIDANCE_MARKER, runHook, SUBAGENT_GUIDANCE_MARKER } from "../../src/mcp/hooks.js";
+import {
+  EXPLORE_GUIDANCE_MARKER,
+  INDEX_EXPLORER_AGENT_CANONICAL_NAME,
+  INDEX_EXPLORER_AGENT_NAME,
+  runHook,
+  SUBAGENT_GUIDANCE_MARKER,
+} from "../../src/mcp/hooks.js";
 import { clearZcodeProjectsCache } from "../../src/projects/zcode-projects.js";
 import { normalizeRoot, projectKey } from "../../src/util/paths.js";
 
@@ -78,6 +84,36 @@ describe("PreToolUse / PostToolUse hooks", () => {
       tool_input: { description: "again", prompt: updated.prompt, subagent_type: "general-purpose" },
     });
     expect(hookSpecific(again)).toBeUndefined();
+  });
+
+  it("leaves code-index-explorer dispatch prompts alone and counts the dispatch as index use", async () => {
+    const session = "sess-index-explorer";
+    for (const subtype of [INDEX_EXPLORER_AGENT_NAME, INDEX_EXPLORER_AGENT_CANONICAL_NAME]) {
+      const output = await hook("pre-tool", {
+        session_id: session,
+        tool_name: "Agent",
+        tool_use_id: `x-${subtype}`,
+        tool_input: { description: "explore with index", prompt: "Where is alpha defined?", subagent_type: subtype },
+      });
+      // Its system prompt already carries the index instructions: no prompt rewriting, no reminder.
+      expect(hookSpecific(output)).toBeUndefined();
+    }
+
+    // The dispatch counts as index use: later broad Grep reminders say "since your last index query".
+    await hook("pre-tool", { session_id: session, tool_name: "Grep", tool_use_id: "g1", tool_input: { pattern: "alpha" } });
+    const reminded = await hook("pre-tool", { session_id: session, tool_name: "Grep", tool_use_id: "g2", tool_input: { pattern: "alpha" } });
+    const text = hookSpecific(reminded)?.additionalContext as string | undefined;
+    expect(text).toContain("since your last index query");
+    expect(text).not.toContain("without using the workspace index in this session");
+
+    // An Explore dispatch after the explorer is not counted as a broad miss.
+    const explore = await hook("pre-tool", {
+      session_id: session,
+      tool_name: "Agent",
+      tool_use_id: "e1",
+      tool_input: { description: "explore", prompt: "Find alpha.", subagent_type: "Explore" },
+    });
+    expect(hookSpecific(explore)?.additionalContext).toBeUndefined();
   });
 
   it("reminds once after consecutive broad Grep calls without index use, then resets on index use", async () => {
@@ -257,5 +293,13 @@ describe("PreToolUse / PostToolUse hooks", () => {
     const context = hookSpecific(output)?.additionalContext as string | undefined;
     expect(context).toContain("Explore child sessions cannot call code-index tools");
     expect(context).toContain("pass concrete paths and line ranges");
+    expect(context).toContain("prefer the code-index-explorer subagent");
+  });
+
+  it("points symbol prompts at the code-index-explorer subagent as the Explore replacement", async () => {
+    const output = await hook("prompt", { prompt: "谁调用了 alpha？" });
+    const context = hookSpecific(output)?.additionalContext as string | undefined;
+    expect(context).toContain("code-index-explorer");
+    expect(context).toContain("prefer the code-index-explorer subagent");
   });
 });
