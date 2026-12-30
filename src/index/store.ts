@@ -168,8 +168,10 @@ export class IndexStore {
     this.db.exec("PRAGMA journal_mode = WAL");
     this.db.exec("PRAGMA synchronous = NORMAL");
     // Bulk indexing writes ~1M rows: the automatic checkpoint every 1000 pages made that
-    // 5x slower on Windows (measured), so the WAL is checkpointed once per indexing run instead.
+    // 5x slower on Windows (measured), so the WAL is checkpointed periodically from the
+    // pipeline loop instead (plus once per indexing run), keeping it bounded if a process dies.
     this.db.exec("PRAGMA wal_autocheckpoint = 0");
+    this.db.exec("PRAGMA journal_size_limit = 268435456");
     this.db.exec("PRAGMA foreign_keys = ON");
     this.db.exec("PRAGMA temp_store = MEMORY");
     this.db.exec("PRAGMA cache_size = -65536");
@@ -185,6 +187,15 @@ export class IndexStore {
   checkpoint(): void {
     try {
       this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } catch {
+      // Checkpointing is an optimization, never a reason to fail.
+    }
+  }
+
+  /** Folds as much of the WAL back as possible without blocking readers (used periodically while indexing). */
+  checkpointPassive(): void {
+    try {
+      this.db.exec("PRAGMA wal_checkpoint(PASSIVE)");
     } catch {
       // Checkpointing is an optimization, never a reason to fail.
     }

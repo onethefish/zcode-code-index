@@ -9,7 +9,7 @@ var __export = (target, all) => {
 // src/mcp/main.ts
 import { mkdir as mkdir3 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
-import { join as join12 } from "node:path";
+import { join as join13 } from "node:path";
 
 // node_modules/@modelcontextprotocol/server/dist/chunk-Br0eD_fh.mjs
 var __create = Object.create;
@@ -34108,7 +34108,7 @@ async function readJson(stdin) {
 }
 
 // src/mcp/runtime.ts
-import { join as join11 } from "node:path";
+import { join as join12 } from "node:path";
 
 // src/index/control.ts
 import { readFileSync as readFileSync3, rmSync as rmSync2 } from "node:fs";
@@ -34155,9 +34155,9 @@ function deleteIndexFiles(projectDir) {
 }
 
 // src/index/pipeline.ts
-import { closeSync, openSync, readFileSync as readFileSync4, rmSync as rmSync3, statSync as statSync2, unlinkSync, writeSync } from "node:fs";
+import { closeSync, openSync, readFileSync as readFileSync5, rmSync as rmSync3, statSync as statSync3, unlinkSync, writeSync } from "node:fs";
 import { mkdir as mkdir2 } from "node:fs/promises";
-import { basename, dirname as dirname6, isAbsolute as isAbsolute2, join as join10 } from "node:path";
+import { basename, dirname as dirname6, isAbsolute as isAbsolute2, join as join11 } from "node:path";
 
 // src/extract/runtime.ts
 import { existsSync as existsSync2 } from "node:fs";
@@ -41295,6 +41295,7 @@ var IndexStore = class {
     this.db.exec("PRAGMA journal_mode = WAL");
     this.db.exec("PRAGMA synchronous = NORMAL");
     this.db.exec("PRAGMA wal_autocheckpoint = 0");
+    this.db.exec("PRAGMA journal_size_limit = 268435456");
     this.db.exec("PRAGMA foreign_keys = ON");
     this.db.exec("PRAGMA temp_store = MEMORY");
     this.db.exec("PRAGMA cache_size = -65536");
@@ -41308,6 +41309,13 @@ var IndexStore = class {
   checkpoint() {
     try {
       this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } catch {
+    }
+  }
+  /** Folds as much of the WAL back as possible without blocking readers (used periodically while indexing). */
+  checkpointPassive() {
+    try {
+      this.db.exec("PRAGMA wal_checkpoint(PASSIVE)");
     } catch {
     }
   }
@@ -41697,10 +41705,59 @@ function toStamp(row) {
   };
 }
 
+// src/index/summary.ts
+import { existsSync as existsSync3, readFileSync as readFileSync4, statSync as statSync2 } from "node:fs";
+import { join as join8 } from "node:path";
+import { DatabaseSync as DatabaseSync3 } from "node:sqlite";
+function indexDbPath(projectDir) {
+  return join8(projectDir, "index.sqlite");
+}
+function summaryCachePath(projectDir) {
+  return join8(projectDir, "summary.json");
+}
+function indexStorageBytes(projectDir) {
+  const dbPath = indexDbPath(projectDir);
+  let bytes = 0;
+  for (const suffix of ["", "-wal", "-shm"]) {
+    try {
+      bytes += statSync2(`${dbPath}${suffix}`).size;
+    } catch {
+    }
+  }
+  return bytes;
+}
+function statEntry(path) {
+  try {
+    const stat3 = statSync2(path);
+    if (stat3.size === 0) return { size: 0, mtimeMs: 0 };
+    return { size: stat3.size, mtimeMs: stat3.mtimeMs };
+  } catch {
+    return { size: 0, mtimeMs: 0 };
+  }
+}
+function captureIndexStamp(projectDir) {
+  const dbPath = indexDbPath(projectDir);
+  const db = statEntry(dbPath);
+  const wal = statEntry(`${dbPath}-wal`);
+  return { dbSize: db.size, dbMtimeMs: db.mtimeMs, walSize: wal.size, walMtimeMs: wal.mtimeMs };
+}
+function writeSummaryCache(projectDir, summary, stamp = captureIndexStamp(projectDir)) {
+  try {
+    if (!existsSync3(indexDbPath(projectDir))) return;
+    const clean = { ...summary, statsPending: false };
+    delete clean.error;
+    const payload = { version: 1, stamp, summary: clean };
+    writeFileAtomicSync(summaryCachePath(projectDir), `${JSON.stringify(payload)}
+`);
+  } catch {
+  }
+}
+var SUMMARY_SYNC_MAX_BYTES = 64 * 1024 * 1024;
+
 // src/index/file-set.ts
 import { execFile } from "node:child_process";
 import { readdir, stat as stat2 } from "node:fs/promises";
-import { join as join8 } from "node:path";
+import { join as join9 } from "node:path";
 var DEFAULT_WALK_IGNORES = /* @__PURE__ */ new Set([
   ".git",
   ".hg",
@@ -41746,7 +41803,7 @@ async function scanFileSet(options) {
   const statOne = async () => {
     while (cursor < candidates.length) {
       const path = candidates[cursor++];
-      const absPath = join8(options.root, path);
+      const absPath = join9(options.root, path);
       try {
         const info2 = await stat2(absPath);
         if (!info2.isFile()) continue;
@@ -41782,7 +41839,7 @@ async function listThroughGit(root) {
 async function walk(root, ignores, prefix) {
   let entries;
   try {
-    entries = await readdir(join8(root, ...prefix), { withFileTypes: true });
+    entries = await readdir(join9(root, ...prefix), { withFileTypes: true });
   } catch {
     return [];
   }
@@ -41801,8 +41858,8 @@ async function walk(root, ignores, prefix) {
 }
 
 // src/index/pool.ts
-import { existsSync as existsSync3 } from "node:fs";
-import { dirname as dirname5, join as join9 } from "node:path";
+import { existsSync as existsSync4 } from "node:fs";
+import { dirname as dirname5, join as join10 } from "node:path";
 import { availableParallelism } from "node:os";
 import { Worker } from "node:worker_threads";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
@@ -41900,7 +41957,7 @@ var WorkerPool = class _WorkerPool {
     return Math.max(1, Math.min(8, availableParallelism() - 1));
   }
   static workerPathBeside(metaUrl) {
-    return join9(dirname5(fileURLToPath2(metaUrl)), "index-worker.mjs");
+    return join10(dirname5(fileURLToPath2(metaUrl)), "index-worker.mjs");
   }
   get inline() {
     return this.mode === "inline";
@@ -41911,7 +41968,7 @@ var WorkerPool = class _WorkerPool {
   }
   async start() {
     this.startedFlag = true;
-    if (!existsSync3(this.workerPath)) {
+    if (!existsSync4(this.workerPath)) {
       this.mode = "inline";
       return;
     }
@@ -42047,6 +42104,8 @@ var SYNC_UPDATE_THRESHOLD = 2e3;
 var BATCH_SIZE = 24;
 var LOCK_STALE_MS = 15 * 6e4;
 var MAX_ROUNDS = 20;
+var SUMMARY_PUBLISH_INTERVAL_MS = 2e3;
+var CHECKPOINT_INTERVAL_MS = 3e4;
 var IndexPipeline = class _IndexPipeline {
   store;
   root;
@@ -42054,6 +42113,7 @@ var IndexPipeline = class _IndexPipeline {
   multiRoot;
   labelRoots;
   lockPath;
+  storePath;
   maxFileSizeBytes;
   rescanIntervalMs;
   exclude;
@@ -42071,12 +42131,14 @@ var IndexPipeline = class _IndexPipeline {
   indexedAt = null;
   closed = false;
   fatalError = null;
+  lastSummaryAt = 0;
   constructor(options) {
     this.root = normalizeRoot(options.root);
     this.roots = uniqueRoots([this.root, ...options.extraRoots ?? []]);
     this.multiRoot = this.roots.length > 1;
     this.labelRoots = buildLabelRoots(this.roots);
     this.lockPath = options.lockPath;
+    this.storePath = options.storePath;
     this.maxFileSizeBytes = options.maxFileSizeBytes ?? DEFAULT_MAX_FILE_BYTES;
     this.rescanIntervalMs = options.rescanIntervalMs ?? DEFAULT_RESCAN_INTERVAL_MS;
     this.exclude = options.exclude;
@@ -42102,8 +42164,35 @@ var IndexPipeline = class _IndexPipeline {
     }
     pipeline.store.setMeta("project_root", pipeline.root);
     pipeline.store.setMeta("project_roots", JSON.stringify(pipeline.roots));
+    pipeline.publishSummary(true);
     pipeline.scheduleScan();
     return pipeline;
+  }
+  /**
+   * Keeps the small summary cache in the project directory current so the Index
+   * Manager panel can show statistics without ever opening the database itself.
+   */
+  publishSummary(force = false) {
+    const now = Date.now();
+    if (!force && now - this.lastSummaryAt < SUMMARY_PUBLISH_INTERVAL_MS) return;
+    this.lastSummaryAt = now;
+    const projectDir = dirname6(this.storePath);
+    const summary = {
+      exists: true,
+      filesTotal: this.counters.files,
+      filesIndexed: this.counters.indexed,
+      filesPending: this.counters.pending,
+      filesFailed: this.counters.failed,
+      symbols: this.counters.symbols,
+      refs: this.counters.refs,
+      docSections: this.counters.sections,
+      indexedAt: this.indexedAt ? new Date(this.indexedAt).toISOString() : null,
+      indexVersion: INDEX_VERSION,
+      projectRoot: this.root,
+      projectRoots: [...this.roots],
+      bytes: indexStorageBytes(projectDir)
+    };
+    writeSummaryCache(projectDir, summary);
   }
   status() {
     return {
@@ -42158,8 +42247,8 @@ var IndexPipeline = class _IndexPipeline {
     if (!this.multiRoot) return toProjectPath(this.root, withoutDot).replace(/^\.\//, "");
     const segments = toPosix(withoutDot).split("/");
     const labelRoot = this.labelRoots.get(labelKey(segments[0] ?? ""));
-    if (labelRoot) return toPosix(join10(labelRoot, ...segments.slice(1)));
-    return toPosix(join10(this.root, ...segments));
+    if (labelRoot) return toPosix(join11(labelRoot, ...segments.slice(1)));
+    return toPosix(join11(this.root, ...segments));
   }
   /** Expands a `paths` filter into stored-key prefixes (relative filters apply to every source folder). */
   expandPathPrefixes(paths) {
@@ -42179,16 +42268,16 @@ var IndexPipeline = class _IndexPipeline {
       const segments = toPosix(trimmed).split("/");
       const labelRoot = this.labelRoots.get(labelKey(segments[0] ?? ""));
       if (labelRoot) {
-        result.push(toPosix(join10(labelRoot, ...segments.slice(1))).replace(/\/+$/, ""));
+        result.push(toPosix(join11(labelRoot, ...segments.slice(1))).replace(/\/+$/, ""));
         continue;
       }
-      for (const root of this.roots) result.push(toPosix(join10(root, ...segments)).replace(/\/+$/, ""));
+      for (const root of this.roots) result.push(toPosix(join11(root, ...segments)).replace(/\/+$/, ""));
     }
     return result;
   }
   absolutePathOf(stored) {
     if (this.multiRoot || isAbsolutePath(stored)) return stored;
-    return join10(this.root, stored);
+    return join11(this.root, stored);
   }
   /** Paths the next queries depend on jump the indexing queue; their stamps are checked right away. */
   prioritize(paths) {
@@ -42212,6 +42301,7 @@ var IndexPipeline = class _IndexPipeline {
         this.counters.pending++;
       }
       this.log.debug("priority paths changed on disk", { files: changed.map(({ file: file2 }) => file2.path) });
+      this.publishSummary();
     }
     if (!this.priority.length) return;
     this.scheduleIndexing();
@@ -42223,7 +42313,7 @@ var IndexPipeline = class _IndexPipeline {
     const absPath = this.absolutePathOf(relative2);
     let info2;
     try {
-      info2 = statSync2(absPath);
+      info2 = statSync3(absPath);
     } catch {
       return void 0;
     }
@@ -42305,6 +42395,7 @@ var IndexPipeline = class _IndexPipeline {
     await this.pool.terminate();
     this.releaseLock();
     this.store.close();
+    this.publishSummary(true);
   }
   loadCounters() {
     const counts = this.store.counts();
@@ -42376,6 +42467,7 @@ var IndexPipeline = class _IndexPipeline {
     this.counters.refs -= removedCounts.refs;
     this.counters.sections -= removedCounts.sections;
     this.counters.pending = this.store.pendingCount();
+    this.publishSummary(true);
     this.log.info("scan complete", {
       via: scan.via,
       files: scan.files.length,
@@ -42405,6 +42497,7 @@ var IndexPipeline = class _IndexPipeline {
     this.log.info("indexing started", { pending: total, mode: this.pool.inline ? "inline" : `${this.workerCount} workers` });
     const concurrency = this.pool.inline ? 1 : this.workerCount * 2;
     const timing = { bytes: 0, parseMs: 0, applyMs: 0, ipcMs: 0, rounds: 0 };
+    let lastCheckpointAt = Date.now();
     for (let round = 0; round < MAX_ROUNDS && !this.closed; round++) {
       timing.rounds++;
       const pending = this.store.pendingFiles(Number.MAX_SAFE_INTEGER, this.priority.splice(0));
@@ -42427,6 +42520,11 @@ var IndexPipeline = class _IndexPipeline {
             this.indexing.done += batch.length;
             this.indexing.filesPerSecond = Math.round(this.indexing.done / Math.max(1, Date.now() - startedAt) * 1e3);
           }
+          if (Date.now() - lastCheckpointAt >= CHECKPOINT_INTERVAL_MS) {
+            lastCheckpointAt = Date.now();
+            this.store.checkpointPassive();
+            this.publishSummary(true);
+          }
         }).catch((error62) => this.log.error("batch failed", { error: describe5(error62) })).finally(() => inFlight.delete(promise2));
         inFlight.add(promise2);
       };
@@ -42441,6 +42539,7 @@ var IndexPipeline = class _IndexPipeline {
     this.indexedAt = Date.now();
     this.store.setMeta("indexed_at", String(this.indexedAt));
     this.store.checkpoint();
+    this.publishSummary(true);
     this.log.info("indexing finished", {
       done: this.indexing?.done ?? 0,
       rounds: timing.rounds,
@@ -42457,20 +42556,26 @@ var IndexPipeline = class _IndexPipeline {
     try {
       return this.applyInTransaction(results);
     } catch (error62) {
-      this.log.error("batch failed, applying its files one by one", { error: describe5(error62) });
-      let total = { bytes: 0, parseMs: 0 };
-      for (const result of results) {
-        try {
-          total = add(total, this.applyInTransaction([result]));
-        } catch (fileError) {
-          this.log.error("file failed to apply", { file: result.path, error: describe5(fileError) });
-          this.store.markFile(result.fileId, "error", describe5(fileError));
-          this.counters.failed++;
-          this.counters.pending--;
-        }
-      }
-      return total;
+      return this.applyOneByOne(results, error62);
+    } finally {
+      this.publishSummary();
     }
+  }
+  /** Fallback when a batch write fails for a reason not tied to one file. */
+  applyOneByOne(results, error62) {
+    this.log.error("batch failed, applying its files one by one", { error: describe5(error62) });
+    let total = { bytes: 0, parseMs: 0 };
+    for (const result of results) {
+      try {
+        total = add(total, this.applyInTransaction([result]));
+      } catch (fileError) {
+        this.log.error("file failed to apply", { file: result.path, error: describe5(fileError) });
+        this.store.markFile(result.fileId, "error", describe5(fileError));
+        this.counters.failed++;
+        this.counters.pending--;
+      }
+    }
+    return total;
   }
   applyInTransaction(results) {
     let bytes = 0;
@@ -42536,7 +42641,7 @@ var IndexPipeline = class _IndexPipeline {
 };
 function readOwner(path) {
   try {
-    const [pid, time3] = readFileSync4(path, "utf8").trim().split(/\s+/);
+    const [pid, time3] = readFileSync5(path, "utf8").trim().split(/\s+/);
     return { pid: Number(pid), time: Number(time3) };
   } catch {
     return void 0;
@@ -42614,7 +42719,7 @@ function mergeScans(scans, roots, multiRoot, started) {
       files.push({ ...file2, path: stored });
     }
     for (const other of result.others) {
-      const stored = multiRoot ? toPosix(join10(root, other)) : other;
+      const stored = multiRoot ? toPosix(join11(root, other)) : other;
       if (seenFiles.has(stored) || seenOthers.has(stored)) continue;
       seenOthers.add(stored);
       others.push(stored);
@@ -42649,7 +42754,7 @@ var ProjectRuntime = class {
   handledControlId = null;
   /** Directory holding this project's index (changes if ZCode project roots/primary change). */
   get projectDir() {
-    return join11(this.dataDir, "projects", this.resolution.indexKey);
+    return join12(this.dataDir, "projects", this.resolution.indexKey);
   }
   get projectResolution() {
     return this.resolution;
@@ -42732,12 +42837,12 @@ var ProjectRuntime = class {
   openPipeline(resolved) {
     if (this.pipeline) return Promise.resolve(this.pipeline);
     if (this.opening) return this.opening;
-    const projectDir = join11(this.dataDir, "projects", resolved.indexKey);
+    const projectDir = join12(this.dataDir, "projects", resolved.indexKey);
     const primary = normalizeRoot(resolved.primaryRoot ?? this.root);
     const extraRoots = resolved.roots.map((entry) => normalizeRoot(entry)).filter((entry) => entry !== primary);
     const signature = projectIndexSignature(resolved);
-    const storePath = join11(projectDir, "index.sqlite");
-    const lockPath = join11(projectDir, "index.lock");
+    const storePath = join12(projectDir, "index.sqlite");
+    const lockPath = join12(projectDir, "index.lock");
     this.opening = IndexPipeline.open({ root: primary, extraRoots, storePath, lockPath, log: this.log }).then((pipeline) => {
       this.pipeline = pipeline;
       this.pipelineConfig = signature;
@@ -42766,7 +42871,7 @@ var ProjectRuntime = class {
     }
   }
   async applyControl(resolved) {
-    const projectDir = join11(this.dataDir, "projects", resolved.indexKey);
+    const projectDir = join12(this.dataDir, "projects", resolved.indexKey);
     const command = readControlCommand(projectDir);
     if (!command || command.id === this.handledControlId) return;
     this.log.info("applying index control request", { id: command.id, action: command.action });
@@ -43587,7 +43692,7 @@ function clamp(value, min, max) {
 }
 
 // src/mcp/main.ts
-var VERSION = true ? "0.4.0" : "0.1.0-dev";
+var VERSION = true ? "0.4.1" : "0.1.0-dev";
 async function main() {
   const args2 = process.argv.slice(2);
   if (args2[0] === "hook") {
@@ -43603,9 +43708,9 @@ async function main() {
 }
 async function serve() {
   const root = normalizeRoot(process.env.ZCODE_PROJECT_DIR ?? process.env.CLAUDE_PROJECT_DIR ?? process.cwd());
-  const dataDir = process.env.ZCODE_PLUGIN_DATA ?? process.env.CLAUDE_PLUGIN_DATA ?? join12(homedir2(), ".zcode-code-index");
+  const dataDir = process.env.ZCODE_PLUGIN_DATA ?? process.env.CLAUDE_PLUGIN_DATA ?? join13(homedir2(), ".zcode-code-index");
   await mkdir3(dataDir, { recursive: true });
-  const log = createLogger(join12(dataDir, "logs", "index.log"), `${projectLabel(root)}`);
+  const log = createLogger(join13(dataDir, "logs", "index.log"), `${projectLabel(root)}`);
   registerProjectSync(dataDir, root);
   const runtime2 = new ProjectRuntime(root, dataDir, log);
   runtime2.startWatching();

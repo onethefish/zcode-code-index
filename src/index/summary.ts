@@ -1,6 +1,7 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { writeFileAtomicSync } from "../util/atomic.js";
 
 export interface IndexSummary {
   exists: boolean;
@@ -17,6 +18,8 @@ export interface IndexSummary {
   projectRoots: string[];
   bytes: number;
   error?: string;
+  /** True when only a cheap placeholder is returned and full statistics are being computed in the background. */
+  statsPending?: boolean;
 }
 
 export function projectDirOf(dataDir: string, key: string): string {
@@ -25,6 +28,23 @@ export function projectDirOf(dataDir: string, key: string): string {
 
 export function indexDbPath(projectDir: string): string {
   return join(projectDir, "index.sqlite");
+}
+
+export function summaryCachePath(projectDir: string): string {
+  return join(projectDir, "summary.json");
+}
+
+export function indexStorageBytes(projectDir: string): number {
+  const dbPath = indexDbPath(projectDir);
+  let bytes = 0;
+  for (const suffix of ["", "-wal", "-shm"]) {
+    try {
+      bytes += statSync(`${dbPath}${suffix}`).size;
+    } catch {
+      // missing sidecar files are normal
+    }
+  }
+  return bytes;
 }
 
 function emptySummary(exists: boolean): IndexSummary {
@@ -45,25 +65,118 @@ function emptySummary(exists: boolean): IndexSummary {
   };
 }
 
+/** File state of index.sqlite and its WAL; a cache entry is only used while both still match. */
+export interface IndexStamp {
+  dbSize: number;
+  dbMtimeMs: number;
+  walSize: number;
+  walMtimeMs: number;
+}
+
+interface SummaryCacheFile {
+  version: 1;
+  stamp: IndexStamp;
+  summary: IndexSummary;
+}
+
+function statEntry(path: string): { size: number; mtimeMs: number } {
+  try {
+    const stat = statSync(path);
+    // An empty WAL (created by a read-only connection) is equivalent to no WAL at all.
+    if (stat.size === 0) return { size: 0, mtimeMs: 0 };
+    return { size: stat.size, mtimeMs: stat.mtimeMs };
+  } catch {
+    return { size: 0, mtimeMs: 0 };
+  }
+}
+
+export function captureIndexStamp(projectDir: string): IndexStamp {
+  const dbPath = indexDbPath(projectDir);
+  const db = statEntry(dbPath);
+  const wal = statEntry(`${dbPath}-wal`);
+  return { dbSize: db.size, dbMtimeMs: db.mtimeMs, walSize: wal.size, walMtimeMs: wal.mtimeMs };
+}
+
+const indexStamp = captureIndexStamp;
+
+function sameStamp(a: IndexStamp, b: IndexStamp): boolean {
+  return (
+    a.dbSize === b.dbSize &&
+    a.dbMtimeMs === b.dbMtimeMs &&
+    a.walSize === b.walSize &&
+    a.walMtimeMs === b.walMtimeMs
+  );
+}
+
+function isIndexSummary(value: unknown): value is IndexSummary {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.exists === "boolean" &&
+    typeof record.filesTotal === "number" &&
+    typeof record.filesIndexed === "number" &&
+    typeof record.symbols === "number" &&
+    typeof record.refs === "number" &&
+    typeof record.docSections === "number"
+  );
+}
+
+/** Returns the cached summary when it matches the current database files; never opens the database. */
+export function readSummaryCache(projectDir: string): IndexSummary | undefined {
+  const dbPath = indexDbPath(projectDir);
+  if (!existsSync(dbPath)) return undefined;
+  let raw: string;
+  try {
+    raw = readFileSync(summaryCachePath(projectDir), "utf8");
+  } catch {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<SummaryCacheFile>;
+    if (!parsed || parsed.version !== 1 || !parsed.stamp || !isIndexSummary(parsed.summary)) return undefined;
+    if (!sameStamp(parsed.stamp, indexStamp(projectDir))) return undefined;
+    return { ...emptySummary(true), ...parsed.summary, statsPending: false };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Best-effort atomic write of the small summary cache next to the index database.
+ * Pass the stamp captured before reading the database so a concurrent writer makes
+ * the entry stale instead of silently wrong.
+ */
+export function writeSummaryCache(projectDir: string, summary: IndexSummary, stamp: IndexStamp = captureIndexStamp(projectDir)): void {
+  try {
+    if (!existsSync(indexDbPath(projectDir))) return;
+    const clean: IndexSummary = { ...summary, statsPending: false };
+    delete clean.error;
+    const payload: SummaryCacheFile = { version: 1, stamp, summary: clean };
+    writeFileAtomicSync(summaryCachePath(projectDir), `${JSON.stringify(payload)}\n`);
+  } catch {
+    // The cache is an optimization; a failed write only means the next read recomputes.
+  }
+}
+
 /**
  * Read-only stats for the management console. Opens the SQLite file without
  * changing schema or journal mode, so it is safe while another process writes.
+ * This may be slow for very large databases (WAL recovery + full table scans),
+ * so UI callers should prefer `readIndexSummary` and run this off the main thread.
  */
 export function summarizeIndex(projectDir: string): IndexSummary {
   const dbPath = indexDbPath(projectDir);
   if (!existsSync(dbPath)) return emptySummary(false);
-  let bytes = 0;
-  for (const suffix of ["", "-wal", "-shm"]) {
-    try {
-      bytes += statSync(`${dbPath}${suffix}`).size;
-    } catch {
-      // missing sidecar files are normal
-    }
-  }
+  const bytes = indexStorageBytes(projectDir);
   const summary = { ...emptySummary(true), bytes };
   let db: DatabaseSync | undefined;
   try {
-    db = new DatabaseSync(dbPath);
+    try {
+      // A read-only handle never checkpoints or rewrites the WAL of a live writer.
+      db = new DatabaseSync(dbPath, { readOnly: true });
+    } catch {
+      db = new DatabaseSync(dbPath);
+    }
     db.exec("PRAGMA busy_timeout = 400");
     const meta = new Map<string, string>();
     for (const row of db.prepare("SELECT key, value FROM meta").iterate() as Iterable<{ key: string; value: string }>) {
@@ -117,6 +230,38 @@ export function summarizeIndex(projectDir: string): IndexSummary {
       // already closed
     }
   }
+}
+
+/** Small databases are summarized inline (few ms); bigger ones are queued to a background worker. */
+export const SUMMARY_SYNC_MAX_BYTES = 64 * 1024 * 1024;
+
+export interface ReadIndexSummaryOptions {
+  /** Databases (main file + WAL) at or below this size are summarized synchronously. */
+  syncMaxBytes?: number;
+}
+
+/**
+ * Summary lookup for the management panel: uses the cache written by index writers,
+ * summarizes small databases inline, and returns a pending placeholder for large
+ * uncached databases instead of blocking the caller on WAL recovery / full scans.
+ */
+export function readIndexSummary(projectDir: string, options: ReadIndexSummaryOptions = {}): IndexSummary {
+  const dbPath = indexDbPath(projectDir);
+  if (!existsSync(dbPath)) return emptySummary(false);
+  const cached = readSummaryCache(projectDir);
+  if (cached) return cached;
+
+  const bytes = indexStorageBytes(projectDir);
+  const maxBytes = options.syncMaxBytes ?? SUMMARY_SYNC_MAX_BYTES;
+  const dbInfo = statEntry(dbPath);
+  const walInfo = statEntry(`${dbPath}-wal`);
+  if (dbInfo.size + walInfo.size <= maxBytes) {
+    const before = captureIndexStamp(projectDir);
+    const summary = summarizeIndex(projectDir);
+    if (!summary.error) writeSummaryCache(projectDir, summary, before);
+    return summary;
+  }
+  return { ...emptySummary(true), bytes, statsPending: true };
 }
 
 function describe(error: unknown): string {

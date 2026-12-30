@@ -54,7 +54,12 @@ let service: IndexAdminService | undefined;
 export async function activate(ctx: ExtensionContext): Promise<void> {
   const dataDir = ctx.extension.dataPath;
   const log = createLogger(join(dataDir, "logs", "index.log"), "admin");
-  const admin = new IndexAdminService({ dataDir, pluginRoot: ctx.extension.path, log });
+  const admin = new IndexAdminService({
+    dataDir,
+    pluginRoot: ctx.extension.path,
+    log,
+    summaryWorkerPath: join(ctx.extension.path, "summary-worker.mjs"),
+  });
   service = admin;
 
   const tool = (description: string, inputSchema: Record<string, unknown>, handler: (input: Record<string, unknown>) => Promise<unknown> | unknown): ViewTool => ({

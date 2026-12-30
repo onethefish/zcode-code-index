@@ -1,5 +1,6 @@
 import { readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
+import { Worker } from "node:worker_threads";
 import {
   projectEnabledFromSettings,
   readSettings,
@@ -7,7 +8,12 @@ import {
 } from "../config/project-settings.js";
 import { clearControlCommand, deleteIndexFiles, readControlCommand, writeControlCommand } from "../index/control.js";
 import { IndexPipeline } from "../index/pipeline.js";
-import { projectDirOf, summarizeIndex, type IndexSummary } from "../index/summary.js";
+import {
+  projectDirOf,
+  readIndexSummary,
+  SUMMARY_SYNC_MAX_BYTES,
+  type IndexSummary,
+} from "../index/summary.js";
 import { readRegistry } from "../projects/registry.js";
 import {
   orderedProjectRoots,
@@ -75,6 +81,19 @@ export interface AdminOptions {
   log?: Logger;
   workerPath?: string;
   projectDbPath?: string;
+  /** Bundled worker script used to summarize large uncached index databases off the main thread. */
+  summaryWorkerPath?: string;
+  /** Databases (main file + WAL) at or below this size are summarized inline; larger ones go to the worker. */
+  syncSummaryMaxBytes?: number;
+}
+
+/** Worker results that failed are retried only after this cool-down, so a broken database cannot spin. */
+const SUMMARY_FAILURE_COOLDOWN_MS = 30_000;
+
+interface SummaryWorkerMessage {
+  projectDir?: string;
+  ok?: boolean;
+  error?: string;
 }
 
 interface Entry {
@@ -140,14 +159,126 @@ export class IndexAdminService {
   private readonly workerPath: string;
   private readonly log: Logger;
   private readonly projectDbPath: string | undefined;
+  private readonly summaryWorkerPath: string | undefined;
+  private readonly syncSummaryMaxBytes: number;
   private readonly jobs = new Map<string, RunningJob>();
   private readonly lastJobs = new Map<string, JobSnapshot>();
+  private summaryWorker: Worker | null = null;
+  private readonly summaryQueue: string[] = [];
+  private summaryInFlight: string | null = null;
+  private readonly summaryFailedAt = new Map<string, number>();
 
   constructor(options: AdminOptions) {
     this.dataDir = options.dataDir;
     this.workerPath = options.workerPath ?? join(options.pluginRoot, "index-worker.mjs");
     this.log = options.log ?? noopLogger;
     this.projectDbPath = options.projectDbPath;
+    this.summaryWorkerPath = options.summaryWorkerPath;
+    this.syncSummaryMaxBytes = options.syncSummaryMaxBytes ?? SUMMARY_SYNC_MAX_BYTES;
+  }
+
+  /**
+   * Statistics for the panel: reads the small summary cache or summarizes small
+   * databases inline; large uncached databases are queued to the background
+   * worker and reported as pending in the meantime, keeping the host responsive.
+   */
+  private summaryOf(projectDir: string): IndexSummary {
+    const summary = readIndexSummary(projectDir, { syncMaxBytes: this.syncSummaryMaxBytes });
+    if (summary.statsPending) this.queueSummary(projectDir);
+    return summary;
+  }
+
+  private queueSummary(projectDir: string): void {
+    if (!this.summaryWorkerPath) return;
+    if (this.summaryInFlight === projectDir || this.summaryQueue.includes(projectDir)) return;
+    const failedAt = this.summaryFailedAt.get(projectDir);
+    if (failedAt !== undefined && Date.now() - failedAt < SUMMARY_FAILURE_COOLDOWN_MS) return;
+    this.summaryQueue.push(projectDir);
+    this.pumpSummaryWorker();
+  }
+
+  private pumpSummaryWorker(): void {
+    if (this.summaryInFlight !== null || this.summaryQueue.length === 0) return;
+    if (!this.summaryWorkerPath) {
+      this.summaryQueue.length = 0;
+      return;
+    }
+    const worker = this.ensureSummaryWorker();
+    if (!worker) {
+      this.summaryQueue.length = 0;
+      return;
+    }
+    const projectDir = this.summaryQueue.shift()!;
+    this.summaryInFlight = projectDir;
+    try {
+      worker.postMessage({ projectDir });
+    } catch (error) {
+      this.log.warn("summary worker post failed", { projectDir, error: describe(error) });
+      this.summaryFailedAt.set(projectDir, Date.now());
+      this.summaryInFlight = null;
+      this.dropSummaryWorker(worker);
+      this.pumpSummaryWorker();
+    }
+  }
+
+  private ensureSummaryWorker(): Worker | null {
+    if (this.summaryWorker) return this.summaryWorker;
+    if (!this.summaryWorkerPath) return null;
+    let worker: Worker;
+    try {
+      worker = new Worker(this.summaryWorkerPath);
+    } catch (error) {
+      this.log.warn("summary worker start failed", { error: describe(error) });
+      return null;
+    }
+    worker.on("message", (message: SummaryWorkerMessage) => {
+      // A terminated worker may still have a message queued; ignore anything that is not the current one.
+      if (this.summaryWorker !== worker) return;
+      const projectDir = typeof message?.projectDir === "string" ? message.projectDir : this.summaryInFlight;
+      if (projectDir) {
+        if (message?.ok === false) {
+          this.summaryFailedAt.set(projectDir, Date.now());
+          if (message.error) this.log.warn("summary worker failed", { projectDir, error: message.error });
+        } else {
+          this.summaryFailedAt.delete(projectDir);
+        }
+      }
+      this.summaryInFlight = null;
+      this.pumpSummaryWorker();
+    });
+    worker.on("error", (error) => {
+      if (this.summaryWorker !== worker) return;
+      this.log.warn("summary worker error", { error: describe(error) });
+      this.dropSummaryWorker(worker);
+      this.pumpSummaryWorker();
+    });
+    worker.on("exit", (code) => {
+      if (this.summaryWorker !== worker) return;
+      this.summaryWorker = null;
+      if (this.summaryInFlight !== null) {
+        this.summaryFailedAt.set(this.summaryInFlight, Date.now());
+        this.summaryInFlight = null;
+      }
+      if (code !== 0) this.log.warn("summary worker exited", { code });
+      this.pumpSummaryWorker();
+    });
+    worker.unref?.();
+    this.summaryWorker = worker;
+    return worker;
+  }
+
+  private dropSummaryWorker(worker: Worker): void {
+    const current = this.summaryWorker === worker;
+    if (current) this.summaryWorker = null;
+    if (current && this.summaryInFlight !== null) {
+      this.summaryFailedAt.set(this.summaryInFlight, Date.now());
+      this.summaryInFlight = null;
+    }
+    try {
+      void worker.terminate();
+    } catch {
+      // already terminated
+    }
   }
 
   list(currentWorkspaces: CurrentWorkspace[] = []): AdminProject[] {
@@ -267,7 +398,7 @@ export class IndexAdminService {
     for (const dir of dirs) {
       if (ownedIndexKeys.has(dir)) continue;
       const projectDir = projectDirOf(this.dataDir, dir);
-      const summary = summarizeIndex(projectDir);
+      const summary = this.summaryOf(projectDir);
       const root = summary.projectRoot ? normalizeRoot(summary.projectRoot) : "";
       entries.set(`legacy:${dir}`, {
         key: `legacy:${dir}`,
@@ -287,7 +418,7 @@ export class IndexAdminService {
     const projects: AdminProject[] = [];
     for (const entry of entries.values()) {
       const projectDir = projectDirOf(this.dataDir, entry.indexKey);
-      const summary = summarizeIndex(projectDir);
+      const summary = this.summaryOf(projectDir);
       const running = this.jobs.get(entry.key);
       const job = running ? cloneJob(running.snapshot) : cloneJobOrNull(this.lastJobs.get(entry.key));
       const stats: IndexSummary =
@@ -410,6 +541,17 @@ export class IndexAdminService {
 
   async dispose(): Promise<void> {
     for (const job of this.jobs.values()) job.cancelled = true;
+    this.summaryQueue.length = 0;
+    const worker = this.summaryWorker;
+    this.summaryWorker = null;
+    this.summaryInFlight = null;
+    if (worker) {
+      try {
+        await worker.terminate();
+      } catch {
+        // already exited
+      }
+    }
     await Promise.all([...this.jobs.values()].map((job) => job.done.catch(() => undefined)));
   }
 
@@ -425,7 +567,7 @@ export class IndexAdminService {
     if (normalized.startsWith("folder:")) {
       const rootKey = normalized.slice("folder:".length);
       const reg = readRegistry(this.dataDir).find((item) => item.key === rootKey);
-      const summary = summarizeIndex(projectDirOf(this.dataDir, rootKey));
+      const summary = this.summaryOf(projectDirOf(this.dataDir, rootKey));
       const root = reg ? normalizeRoot(reg.root) : summary.projectRoot ? normalizeRoot(summary.projectRoot) : "";
       if (!root) throw new Error(`Unknown folder project: ${normalized}. Open it once in ZCode first.`);
       return {
@@ -444,7 +586,7 @@ export class IndexAdminService {
     }
     if (normalized.startsWith("legacy:")) {
       const dir = normalized.slice("legacy:".length);
-      const summary = summarizeIndex(projectDirOf(this.dataDir, dir));
+      const summary = this.summaryOf(projectDirOf(this.dataDir, dir));
       const root = summary.projectRoot ? normalizeRoot(summary.projectRoot) : "";
       return {
         key: normalized,

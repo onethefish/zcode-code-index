@@ -6,6 +6,7 @@ import { join as join12 } from "node:path";
 // src/admin/service.ts
 import { readdirSync, statSync as statSync4 } from "node:fs";
 import { basename as basename2, join as join11 } from "node:path";
+import { Worker as Worker2 } from "node:worker_threads";
 
 // src/config/project-settings.ts
 import { readFileSync } from "node:fs";
@@ -184,9 +185,9 @@ function deleteIndexFiles(projectDir) {
 }
 
 // src/index/pipeline.ts
-import { closeSync, openSync, readFileSync as readFileSync3, rmSync as rmSync3, statSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, openSync, readFileSync as readFileSync4, rmSync as rmSync3, statSync as statSync2, unlinkSync, writeSync } from "node:fs";
 import { mkdir as mkdir2 } from "node:fs/promises";
-import { basename, dirname as dirname6, isAbsolute as isAbsolute2, join as join7 } from "node:path";
+import { basename, dirname as dirname6, isAbsolute as isAbsolute2, join as join8 } from "node:path";
 
 // src/extract/runtime.ts
 import { existsSync } from "node:fs";
@@ -7324,6 +7325,7 @@ var IndexStore = class {
     this.db.exec("PRAGMA journal_mode = WAL");
     this.db.exec("PRAGMA synchronous = NORMAL");
     this.db.exec("PRAGMA wal_autocheckpoint = 0");
+    this.db.exec("PRAGMA journal_size_limit = 268435456");
     this.db.exec("PRAGMA foreign_keys = ON");
     this.db.exec("PRAGMA temp_store = MEMORY");
     this.db.exec("PRAGMA cache_size = -65536");
@@ -7337,6 +7339,13 @@ var IndexStore = class {
   checkpoint() {
     try {
       this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } catch {
+    }
+  }
+  /** Folds as much of the WAL back as possible without blocking readers (used periodically while indexing). */
+  checkpointPassive() {
+    try {
+      this.db.exec("PRAGMA wal_checkpoint(PASSIVE)");
     } catch {
     }
   }
@@ -7726,10 +7735,188 @@ function toStamp(row) {
   };
 }
 
+// src/index/summary.ts
+import { existsSync as existsSync2, readFileSync as readFileSync3, statSync } from "node:fs";
+import { join as join5 } from "node:path";
+import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
+function projectDirOf(dataDir, key) {
+  return join5(dataDir, "projects", key);
+}
+function indexDbPath(projectDir) {
+  return join5(projectDir, "index.sqlite");
+}
+function summaryCachePath(projectDir) {
+  return join5(projectDir, "summary.json");
+}
+function indexStorageBytes(projectDir) {
+  const dbPath = indexDbPath(projectDir);
+  let bytes = 0;
+  for (const suffix of ["", "-wal", "-shm"]) {
+    try {
+      bytes += statSync(`${dbPath}${suffix}`).size;
+    } catch {
+    }
+  }
+  return bytes;
+}
+function emptySummary(exists) {
+  return {
+    exists,
+    filesTotal: 0,
+    filesIndexed: 0,
+    filesPending: 0,
+    filesFailed: 0,
+    symbols: 0,
+    refs: 0,
+    docSections: 0,
+    indexedAt: null,
+    indexVersion: null,
+    projectRoot: null,
+    projectRoots: [],
+    bytes: 0
+  };
+}
+function statEntry(path) {
+  try {
+    const stat3 = statSync(path);
+    if (stat3.size === 0) return { size: 0, mtimeMs: 0 };
+    return { size: stat3.size, mtimeMs: stat3.mtimeMs };
+  } catch {
+    return { size: 0, mtimeMs: 0 };
+  }
+}
+function captureIndexStamp(projectDir) {
+  const dbPath = indexDbPath(projectDir);
+  const db = statEntry(dbPath);
+  const wal = statEntry(`${dbPath}-wal`);
+  return { dbSize: db.size, dbMtimeMs: db.mtimeMs, walSize: wal.size, walMtimeMs: wal.mtimeMs };
+}
+var indexStamp = captureIndexStamp;
+function sameStamp(a, b) {
+  return a.dbSize === b.dbSize && a.dbMtimeMs === b.dbMtimeMs && a.walSize === b.walSize && a.walMtimeMs === b.walMtimeMs;
+}
+function isIndexSummary(value) {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value;
+  return typeof record.exists === "boolean" && typeof record.filesTotal === "number" && typeof record.filesIndexed === "number" && typeof record.symbols === "number" && typeof record.refs === "number" && typeof record.docSections === "number";
+}
+function readSummaryCache(projectDir) {
+  const dbPath = indexDbPath(projectDir);
+  if (!existsSync2(dbPath)) return void 0;
+  let raw;
+  try {
+    raw = readFileSync3(summaryCachePath(projectDir), "utf8");
+  } catch {
+    return void 0;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.version !== 1 || !parsed.stamp || !isIndexSummary(parsed.summary)) return void 0;
+    if (!sameStamp(parsed.stamp, indexStamp(projectDir))) return void 0;
+    return { ...emptySummary(true), ...parsed.summary, statsPending: false };
+  } catch {
+    return void 0;
+  }
+}
+function writeSummaryCache(projectDir, summary, stamp = captureIndexStamp(projectDir)) {
+  try {
+    if (!existsSync2(indexDbPath(projectDir))) return;
+    const clean = { ...summary, statsPending: false };
+    delete clean.error;
+    const payload = { version: 1, stamp, summary: clean };
+    writeFileAtomicSync(summaryCachePath(projectDir), `${JSON.stringify(payload)}
+`);
+  } catch {
+  }
+}
+function summarizeIndex(projectDir) {
+  const dbPath = indexDbPath(projectDir);
+  if (!existsSync2(dbPath)) return emptySummary(false);
+  const bytes = indexStorageBytes(projectDir);
+  const summary = { ...emptySummary(true), bytes };
+  let db;
+  try {
+    try {
+      db = new DatabaseSync2(dbPath, { readOnly: true });
+    } catch {
+      db = new DatabaseSync2(dbPath);
+    }
+    db.exec("PRAGMA busy_timeout = 400");
+    const meta = /* @__PURE__ */ new Map();
+    for (const row of db.prepare("SELECT key, value FROM meta").iterate()) {
+      meta.set(String(row.key), String(row.value));
+    }
+    const files = db.prepare(
+      `SELECT COUNT(*) AS total,
+                SUM(status = 'indexed') AS indexed,
+                SUM(status = 'pending') AS pending,
+                SUM(status = 'error') AS failed
+         FROM files`
+    ).get();
+    const symbols = db.prepare("SELECT COUNT(*) AS n FROM symbols").get().n;
+    const refs = db.prepare("SELECT COUNT(*) AS n FROM refs").get().n;
+    let docSections = 0;
+    try {
+      docSections = db.prepare("SELECT COUNT(*) AS n FROM doc_sections").get().n;
+    } catch {
+    }
+    const indexedAtMs = Number(meta.get("indexed_at"));
+    let projectRoots = [];
+    try {
+      const parsed = JSON.parse(meta.get("project_roots") ?? "[]");
+      if (Array.isArray(parsed)) projectRoots = parsed.filter((entry) => typeof entry === "string");
+    } catch {
+      projectRoots = [];
+    }
+    return {
+      ...summary,
+      filesTotal: Number(files.total ?? 0),
+      filesIndexed: Number(files.indexed ?? 0),
+      filesPending: Number(files.pending ?? 0),
+      filesFailed: Number(files.failed ?? 0),
+      symbols: Number(symbols),
+      refs: Number(refs),
+      docSections: Number(docSections),
+      indexedAt: Number.isFinite(indexedAtMs) && indexedAtMs > 0 ? new Date(indexedAtMs).toISOString() : null,
+      indexVersion: meta.get("index_version") ?? null,
+      projectRoot: meta.get("project_root") ?? null,
+      projectRoots
+    };
+  } catch (error) {
+    return { ...summary, error: describe(error) };
+  } finally {
+    try {
+      db?.close();
+    } catch {
+    }
+  }
+}
+var SUMMARY_SYNC_MAX_BYTES = 64 * 1024 * 1024;
+function readIndexSummary(projectDir, options = {}) {
+  const dbPath = indexDbPath(projectDir);
+  if (!existsSync2(dbPath)) return emptySummary(false);
+  const cached = readSummaryCache(projectDir);
+  if (cached) return cached;
+  const bytes = indexStorageBytes(projectDir);
+  const maxBytes = options.syncMaxBytes ?? SUMMARY_SYNC_MAX_BYTES;
+  const dbInfo = statEntry(dbPath);
+  const walInfo = statEntry(`${dbPath}-wal`);
+  if (dbInfo.size + walInfo.size <= maxBytes) {
+    const before = captureIndexStamp(projectDir);
+    const summary = summarizeIndex(projectDir);
+    if (!summary.error) writeSummaryCache(projectDir, summary, before);
+    return summary;
+  }
+  return { ...emptySummary(true), bytes, statsPending: true };
+}
+function describe(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
 // src/index/file-set.ts
 import { execFile } from "node:child_process";
 import { readdir, stat } from "node:fs/promises";
-import { join as join5 } from "node:path";
+import { join as join6 } from "node:path";
 var DEFAULT_WALK_IGNORES = /* @__PURE__ */ new Set([
   ".git",
   ".hg",
@@ -7775,7 +7962,7 @@ async function scanFileSet(options) {
   const statOne = async () => {
     while (cursor < candidates.length) {
       const path = candidates[cursor++];
-      const absPath = join5(options.root, path);
+      const absPath = join6(options.root, path);
       try {
         const info2 = await stat(absPath);
         if (!info2.isFile()) continue;
@@ -7811,7 +7998,7 @@ async function listThroughGit(root) {
 async function walk(root, ignores, prefix) {
   let entries;
   try {
-    entries = await readdir(join5(root, ...prefix), { withFileTypes: true });
+    entries = await readdir(join6(root, ...prefix), { withFileTypes: true });
   } catch {
     return [];
   }
@@ -7830,8 +8017,8 @@ async function walk(root, ignores, prefix) {
 }
 
 // src/index/pool.ts
-import { existsSync as existsSync2 } from "node:fs";
-import { dirname as dirname4, join as join6 } from "node:path";
+import { existsSync as existsSync3 } from "node:fs";
+import { dirname as dirname4, join as join7 } from "node:path";
 import { availableParallelism } from "node:os";
 import { Worker } from "node:worker_threads";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
@@ -7872,7 +8059,7 @@ async function indexFiles(files, engineFactory = engine) {
           try {
             treeSitter = await engineFactory();
           } catch (error) {
-            engineError = describe(error);
+            engineError = describe2(error);
             throw error;
           }
         }
@@ -7892,7 +8079,7 @@ async function indexFiles(files, engineFactory = engine) {
         fileId: file.fileId,
         path: file.absPath,
         outcome: "error",
-        error: describe(error),
+        error: describe2(error),
         bytes: 0,
         elapsedMs: performance.now() - started
       });
@@ -7903,7 +8090,7 @@ async function indexFiles(files, engineFactory = engine) {
 function looksBinary(raw) {
   return raw.subarray(0, 8192).includes(0);
 }
-function describe(error) {
+function describe2(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
@@ -7929,7 +8116,7 @@ var WorkerPool = class _WorkerPool {
     return Math.max(1, Math.min(8, availableParallelism() - 1));
   }
   static workerPathBeside(metaUrl) {
-    return join6(dirname4(fileURLToPath2(metaUrl)), "index-worker.mjs");
+    return join7(dirname4(fileURLToPath2(metaUrl)), "index-worker.mjs");
   }
   get inline() {
     return this.mode === "inline";
@@ -7940,7 +8127,7 @@ var WorkerPool = class _WorkerPool {
   }
   async start() {
     this.startedFlag = true;
-    if (!existsSync2(this.workerPath)) {
+    if (!existsSync3(this.workerPath)) {
       this.mode = "inline";
       return;
     }
@@ -7950,7 +8137,7 @@ var WorkerPool = class _WorkerPool {
       try {
         await this.spawn(slot);
       } catch (error) {
-        this.log.warn("worker threads unavailable, indexing inline", { error: describe2(error) });
+        this.log.warn("worker threads unavailable, indexing inline", { error: describe3(error) });
         this.mode = "inline";
         await this.terminate();
         return;
@@ -8038,7 +8225,7 @@ var WorkerPool = class _WorkerPool {
     this.log.info("index worker exited, starting a replacement", { reason, respawns: this.respawns });
     void this.spawn(slot).then(() => {
       if (this.terminating) void slot.worker?.terminate();
-    }).catch((error) => this.log.warn("worker replacement failed", { error: describe2(error) })).finally(() => {
+    }).catch((error) => this.log.warn("worker replacement failed", { error: describe3(error) })).finally(() => {
       this.respawning--;
       this.pump();
     });
@@ -8064,7 +8251,7 @@ var WorkerPool = class _WorkerPool {
     }
   }
 };
-function describe2(error) {
+function describe3(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
@@ -8116,6 +8303,8 @@ var SYNC_UPDATE_THRESHOLD = 2e3;
 var BATCH_SIZE = 24;
 var LOCK_STALE_MS = 15 * 6e4;
 var MAX_ROUNDS = 20;
+var SUMMARY_PUBLISH_INTERVAL_MS = 2e3;
+var CHECKPOINT_INTERVAL_MS = 3e4;
 var IndexPipeline = class _IndexPipeline {
   store;
   root;
@@ -8123,6 +8312,7 @@ var IndexPipeline = class _IndexPipeline {
   multiRoot;
   labelRoots;
   lockPath;
+  storePath;
   maxFileSizeBytes;
   rescanIntervalMs;
   exclude;
@@ -8140,12 +8330,14 @@ var IndexPipeline = class _IndexPipeline {
   indexedAt = null;
   closed = false;
   fatalError = null;
+  lastSummaryAt = 0;
   constructor(options) {
     this.root = normalizeRoot(options.root);
     this.roots = uniqueRoots([this.root, ...options.extraRoots ?? []]);
     this.multiRoot = this.roots.length > 1;
     this.labelRoots = buildLabelRoots(this.roots);
     this.lockPath = options.lockPath;
+    this.storePath = options.storePath;
     this.maxFileSizeBytes = options.maxFileSizeBytes ?? DEFAULT_MAX_FILE_BYTES;
     this.rescanIntervalMs = options.rescanIntervalMs ?? DEFAULT_RESCAN_INTERVAL_MS;
     this.exclude = options.exclude;
@@ -8171,8 +8363,35 @@ var IndexPipeline = class _IndexPipeline {
     }
     pipeline.store.setMeta("project_root", pipeline.root);
     pipeline.store.setMeta("project_roots", JSON.stringify(pipeline.roots));
+    pipeline.publishSummary(true);
     pipeline.scheduleScan();
     return pipeline;
+  }
+  /**
+   * Keeps the small summary cache in the project directory current so the Index
+   * Manager panel can show statistics without ever opening the database itself.
+   */
+  publishSummary(force = false) {
+    const now = Date.now();
+    if (!force && now - this.lastSummaryAt < SUMMARY_PUBLISH_INTERVAL_MS) return;
+    this.lastSummaryAt = now;
+    const projectDir = dirname6(this.storePath);
+    const summary = {
+      exists: true,
+      filesTotal: this.counters.files,
+      filesIndexed: this.counters.indexed,
+      filesPending: this.counters.pending,
+      filesFailed: this.counters.failed,
+      symbols: this.counters.symbols,
+      refs: this.counters.refs,
+      docSections: this.counters.sections,
+      indexedAt: this.indexedAt ? new Date(this.indexedAt).toISOString() : null,
+      indexVersion: INDEX_VERSION,
+      projectRoot: this.root,
+      projectRoots: [...this.roots],
+      bytes: indexStorageBytes(projectDir)
+    };
+    writeSummaryCache(projectDir, summary);
   }
   status() {
     return {
@@ -8227,8 +8446,8 @@ var IndexPipeline = class _IndexPipeline {
     if (!this.multiRoot) return toProjectPath(this.root, withoutDot).replace(/^\.\//, "");
     const segments = toPosix(withoutDot).split("/");
     const labelRoot = this.labelRoots.get(labelKey(segments[0] ?? ""));
-    if (labelRoot) return toPosix(join7(labelRoot, ...segments.slice(1)));
-    return toPosix(join7(this.root, ...segments));
+    if (labelRoot) return toPosix(join8(labelRoot, ...segments.slice(1)));
+    return toPosix(join8(this.root, ...segments));
   }
   /** Expands a `paths` filter into stored-key prefixes (relative filters apply to every source folder). */
   expandPathPrefixes(paths) {
@@ -8248,16 +8467,16 @@ var IndexPipeline = class _IndexPipeline {
       const segments = toPosix(trimmed).split("/");
       const labelRoot = this.labelRoots.get(labelKey(segments[0] ?? ""));
       if (labelRoot) {
-        result.push(toPosix(join7(labelRoot, ...segments.slice(1))).replace(/\/+$/, ""));
+        result.push(toPosix(join8(labelRoot, ...segments.slice(1))).replace(/\/+$/, ""));
         continue;
       }
-      for (const root of this.roots) result.push(toPosix(join7(root, ...segments)).replace(/\/+$/, ""));
+      for (const root of this.roots) result.push(toPosix(join8(root, ...segments)).replace(/\/+$/, ""));
     }
     return result;
   }
   absolutePathOf(stored) {
     if (this.multiRoot || isAbsolutePath(stored)) return stored;
-    return join7(this.root, stored);
+    return join8(this.root, stored);
   }
   /** Paths the next queries depend on jump the indexing queue; their stamps are checked right away. */
   prioritize(paths) {
@@ -8281,6 +8500,7 @@ var IndexPipeline = class _IndexPipeline {
         this.counters.pending++;
       }
       this.log.debug("priority paths changed on disk", { files: changed.map(({ file }) => file.path) });
+      this.publishSummary();
     }
     if (!this.priority.length) return;
     this.scheduleIndexing();
@@ -8292,7 +8512,7 @@ var IndexPipeline = class _IndexPipeline {
     const absPath = this.absolutePathOf(relative2);
     let info2;
     try {
-      info2 = statSync(absPath);
+      info2 = statSync2(absPath);
     } catch {
       return void 0;
     }
@@ -8374,6 +8594,7 @@ var IndexPipeline = class _IndexPipeline {
     await this.pool.terminate();
     this.releaseLock();
     this.store.close();
+    this.publishSummary(true);
   }
   loadCounters() {
     const counts = this.store.counts();
@@ -8388,7 +8609,7 @@ var IndexPipeline = class _IndexPipeline {
     };
   }
   fail(error, stage) {
-    this.fatalError = describe3(error);
+    this.fatalError = describe4(error);
     this.log.error(`${stage} failed`, { error: this.fatalError });
   }
   scheduleScan() {
@@ -8445,6 +8666,7 @@ var IndexPipeline = class _IndexPipeline {
     this.counters.refs -= removedCounts.refs;
     this.counters.sections -= removedCounts.sections;
     this.counters.pending = this.store.pendingCount();
+    this.publishSummary(true);
     this.log.info("scan complete", {
       via: scan.via,
       files: scan.files.length,
@@ -8474,6 +8696,7 @@ var IndexPipeline = class _IndexPipeline {
     this.log.info("indexing started", { pending: total, mode: this.pool.inline ? "inline" : `${this.workerCount} workers` });
     const concurrency = this.pool.inline ? 1 : this.workerCount * 2;
     const timing = { bytes: 0, parseMs: 0, applyMs: 0, ipcMs: 0, rounds: 0 };
+    let lastCheckpointAt = Date.now();
     for (let round = 0; round < MAX_ROUNDS && !this.closed; round++) {
       timing.rounds++;
       const pending = this.store.pendingFiles(Number.MAX_SAFE_INTEGER, this.priority.splice(0));
@@ -8496,7 +8719,12 @@ var IndexPipeline = class _IndexPipeline {
             this.indexing.done += batch.length;
             this.indexing.filesPerSecond = Math.round(this.indexing.done / Math.max(1, Date.now() - startedAt) * 1e3);
           }
-        }).catch((error) => this.log.error("batch failed", { error: describe3(error) })).finally(() => inFlight.delete(promise));
+          if (Date.now() - lastCheckpointAt >= CHECKPOINT_INTERVAL_MS) {
+            lastCheckpointAt = Date.now();
+            this.store.checkpointPassive();
+            this.publishSummary(true);
+          }
+        }).catch((error) => this.log.error("batch failed", { error: describe4(error) })).finally(() => inFlight.delete(promise));
         inFlight.add(promise);
       };
       while (next < batches.length || inFlight.size > 0) {
@@ -8510,6 +8738,7 @@ var IndexPipeline = class _IndexPipeline {
     this.indexedAt = Date.now();
     this.store.setMeta("indexed_at", String(this.indexedAt));
     this.store.checkpoint();
+    this.publishSummary(true);
     this.log.info("indexing finished", {
       done: this.indexing?.done ?? 0,
       rounds: timing.rounds,
@@ -8526,20 +8755,26 @@ var IndexPipeline = class _IndexPipeline {
     try {
       return this.applyInTransaction(results);
     } catch (error) {
-      this.log.error("batch failed, applying its files one by one", { error: describe3(error) });
-      let total = { bytes: 0, parseMs: 0 };
-      for (const result of results) {
-        try {
-          total = add(total, this.applyInTransaction([result]));
-        } catch (fileError) {
-          this.log.error("file failed to apply", { file: result.path, error: describe3(fileError) });
-          this.store.markFile(result.fileId, "error", describe3(fileError));
-          this.counters.failed++;
-          this.counters.pending--;
-        }
-      }
-      return total;
+      return this.applyOneByOne(results, error);
+    } finally {
+      this.publishSummary();
     }
+  }
+  /** Fallback when a batch write fails for a reason not tied to one file. */
+  applyOneByOne(results, error) {
+    this.log.error("batch failed, applying its files one by one", { error: describe4(error) });
+    let total = { bytes: 0, parseMs: 0 };
+    for (const result of results) {
+      try {
+        total = add(total, this.applyInTransaction([result]));
+      } catch (fileError) {
+        this.log.error("file failed to apply", { file: result.path, error: describe4(fileError) });
+        this.store.markFile(result.fileId, "error", describe4(fileError));
+        this.counters.failed++;
+        this.counters.pending--;
+      }
+    }
+    return total;
   }
   applyInTransaction(results) {
     let bytes = 0;
@@ -8605,7 +8840,7 @@ var IndexPipeline = class _IndexPipeline {
 };
 function readOwner(path) {
   try {
-    const [pid, time] = readFileSync3(path, "utf8").trim().split(/\s+/);
+    const [pid, time] = readFileSync4(path, "utf8").trim().split(/\s+/);
     return { pid: Number(pid), time: Number(time) };
   } catch {
     return void 0;
@@ -8630,7 +8865,7 @@ function add(a, b) {
 function sleep(ms) {
   return new Promise((resolve3) => setTimeout(resolve3, ms));
 }
-function describe3(error) {
+function describe4(error) {
   return error instanceof Error ? error.message : String(error);
 }
 function isAbsolutePath(path) {
@@ -8683,7 +8918,7 @@ function mergeScans(scans, roots, multiRoot, started) {
       files.push({ ...file, path: stored });
     }
     for (const other of result.others) {
-      const stored = multiRoot ? toPosix(join7(root, other)) : other;
+      const stored = multiRoot ? toPosix(join8(root, other)) : other;
       if (seenFiles.has(stored) || seenOthers.has(stored)) continue;
       seenOthers.add(stored);
       others.push(stored);
@@ -8694,103 +8929,8 @@ function mergeScans(scans, roots, multiRoot, started) {
   return { files, others, tooLarge, via: viaGit ? "git" : "walk", durationMs: Date.now() - started };
 }
 
-// src/index/summary.ts
-import { existsSync as existsSync3, statSync as statSync2 } from "node:fs";
-import { join as join8 } from "node:path";
-import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
-function projectDirOf(dataDir, key) {
-  return join8(dataDir, "projects", key);
-}
-function indexDbPath(projectDir) {
-  return join8(projectDir, "index.sqlite");
-}
-function emptySummary(exists) {
-  return {
-    exists,
-    filesTotal: 0,
-    filesIndexed: 0,
-    filesPending: 0,
-    filesFailed: 0,
-    symbols: 0,
-    refs: 0,
-    docSections: 0,
-    indexedAt: null,
-    indexVersion: null,
-    projectRoot: null,
-    projectRoots: [],
-    bytes: 0
-  };
-}
-function summarizeIndex(projectDir) {
-  const dbPath = indexDbPath(projectDir);
-  if (!existsSync3(dbPath)) return emptySummary(false);
-  let bytes = 0;
-  for (const suffix of ["", "-wal", "-shm"]) {
-    try {
-      bytes += statSync2(`${dbPath}${suffix}`).size;
-    } catch {
-    }
-  }
-  const summary = { ...emptySummary(true), bytes };
-  let db;
-  try {
-    db = new DatabaseSync2(dbPath);
-    db.exec("PRAGMA busy_timeout = 400");
-    const meta = /* @__PURE__ */ new Map();
-    for (const row of db.prepare("SELECT key, value FROM meta").iterate()) {
-      meta.set(String(row.key), String(row.value));
-    }
-    const files = db.prepare(
-      `SELECT COUNT(*) AS total,
-                SUM(status = 'indexed') AS indexed,
-                SUM(status = 'pending') AS pending,
-                SUM(status = 'error') AS failed
-         FROM files`
-    ).get();
-    const symbols = db.prepare("SELECT COUNT(*) AS n FROM symbols").get().n;
-    const refs = db.prepare("SELECT COUNT(*) AS n FROM refs").get().n;
-    let docSections = 0;
-    try {
-      docSections = db.prepare("SELECT COUNT(*) AS n FROM doc_sections").get().n;
-    } catch {
-    }
-    const indexedAtMs = Number(meta.get("indexed_at"));
-    let projectRoots = [];
-    try {
-      const parsed = JSON.parse(meta.get("project_roots") ?? "[]");
-      if (Array.isArray(parsed)) projectRoots = parsed.filter((entry) => typeof entry === "string");
-    } catch {
-      projectRoots = [];
-    }
-    return {
-      ...summary,
-      filesTotal: Number(files.total ?? 0),
-      filesIndexed: Number(files.indexed ?? 0),
-      filesPending: Number(files.pending ?? 0),
-      filesFailed: Number(files.failed ?? 0),
-      symbols: Number(symbols),
-      refs: Number(refs),
-      docSections: Number(docSections),
-      indexedAt: Number.isFinite(indexedAtMs) && indexedAtMs > 0 ? new Date(indexedAtMs).toISOString() : null,
-      indexVersion: meta.get("index_version") ?? null,
-      projectRoot: meta.get("project_root") ?? null,
-      projectRoots
-    };
-  } catch (error) {
-    return { ...summary, error: describe4(error) };
-  } finally {
-    try {
-      db?.close();
-    } catch {
-    }
-  }
-}
-function describe4(error) {
-  return error instanceof Error ? error.message : String(error);
-}
-
 // src/projects/registry.ts
-import { readFileSync as readFileSync4 } from "node:fs";
+import { readFileSync as readFileSync5 } from "node:fs";
 import { join as join9 } from "node:path";
 var REGISTRY_FILE = "projects.jsonl";
 function registryPath(dataDir) {
@@ -8815,7 +8955,7 @@ function parseEntry(line) {
 function readRegistry(dataDir) {
   let text = "";
   try {
-    text = readFileSync4(registryPath(dataDir), "utf8");
+    text = readFileSync5(registryPath(dataDir), "utf8");
   } catch {
     return [];
   }
@@ -8920,6 +9060,7 @@ function orderedProjectRoots(project) {
 }
 
 // src/admin/service.ts
+var SUMMARY_FAILURE_COOLDOWN_MS = 3e4;
 var UPDATE_TIMEOUT_MS = 10 * 6e4;
 var JOB_POLL_MS = 200;
 function zcodeEntry(project) {
@@ -8952,13 +9093,118 @@ var IndexAdminService = class {
   workerPath;
   log;
   projectDbPath;
+  summaryWorkerPath;
+  syncSummaryMaxBytes;
   jobs = /* @__PURE__ */ new Map();
   lastJobs = /* @__PURE__ */ new Map();
+  summaryWorker = null;
+  summaryQueue = [];
+  summaryInFlight = null;
+  summaryFailedAt = /* @__PURE__ */ new Map();
   constructor(options) {
     this.dataDir = options.dataDir;
     this.workerPath = options.workerPath ?? join11(options.pluginRoot, "index-worker.mjs");
     this.log = options.log ?? noopLogger;
     this.projectDbPath = options.projectDbPath;
+    this.summaryWorkerPath = options.summaryWorkerPath;
+    this.syncSummaryMaxBytes = options.syncSummaryMaxBytes ?? SUMMARY_SYNC_MAX_BYTES;
+  }
+  /**
+   * Statistics for the panel: reads the small summary cache or summarizes small
+   * databases inline; large uncached databases are queued to the background
+   * worker and reported as pending in the meantime, keeping the host responsive.
+   */
+  summaryOf(projectDir) {
+    const summary = readIndexSummary(projectDir, { syncMaxBytes: this.syncSummaryMaxBytes });
+    if (summary.statsPending) this.queueSummary(projectDir);
+    return summary;
+  }
+  queueSummary(projectDir) {
+    if (!this.summaryWorkerPath) return;
+    if (this.summaryInFlight === projectDir || this.summaryQueue.includes(projectDir)) return;
+    const failedAt = this.summaryFailedAt.get(projectDir);
+    if (failedAt !== void 0 && Date.now() - failedAt < SUMMARY_FAILURE_COOLDOWN_MS) return;
+    this.summaryQueue.push(projectDir);
+    this.pumpSummaryWorker();
+  }
+  pumpSummaryWorker() {
+    if (this.summaryInFlight !== null || this.summaryQueue.length === 0) return;
+    if (!this.summaryWorkerPath) {
+      this.summaryQueue.length = 0;
+      return;
+    }
+    const worker = this.ensureSummaryWorker();
+    if (!worker) {
+      this.summaryQueue.length = 0;
+      return;
+    }
+    const projectDir = this.summaryQueue.shift();
+    this.summaryInFlight = projectDir;
+    try {
+      worker.postMessage({ projectDir });
+    } catch (error) {
+      this.log.warn("summary worker post failed", { projectDir, error: describe5(error) });
+      this.summaryFailedAt.set(projectDir, Date.now());
+      this.summaryInFlight = null;
+      this.dropSummaryWorker(worker);
+      this.pumpSummaryWorker();
+    }
+  }
+  ensureSummaryWorker() {
+    if (this.summaryWorker) return this.summaryWorker;
+    if (!this.summaryWorkerPath) return null;
+    let worker;
+    try {
+      worker = new Worker2(this.summaryWorkerPath);
+    } catch (error) {
+      this.log.warn("summary worker start failed", { error: describe5(error) });
+      return null;
+    }
+    worker.on("message", (message) => {
+      if (this.summaryWorker !== worker) return;
+      const projectDir = typeof message?.projectDir === "string" ? message.projectDir : this.summaryInFlight;
+      if (projectDir) {
+        if (message?.ok === false) {
+          this.summaryFailedAt.set(projectDir, Date.now());
+          if (message.error) this.log.warn("summary worker failed", { projectDir, error: message.error });
+        } else {
+          this.summaryFailedAt.delete(projectDir);
+        }
+      }
+      this.summaryInFlight = null;
+      this.pumpSummaryWorker();
+    });
+    worker.on("error", (error) => {
+      if (this.summaryWorker !== worker) return;
+      this.log.warn("summary worker error", { error: describe5(error) });
+      this.dropSummaryWorker(worker);
+      this.pumpSummaryWorker();
+    });
+    worker.on("exit", (code) => {
+      if (this.summaryWorker !== worker) return;
+      this.summaryWorker = null;
+      if (this.summaryInFlight !== null) {
+        this.summaryFailedAt.set(this.summaryInFlight, Date.now());
+        this.summaryInFlight = null;
+      }
+      if (code !== 0) this.log.warn("summary worker exited", { code });
+      this.pumpSummaryWorker();
+    });
+    worker.unref?.();
+    this.summaryWorker = worker;
+    return worker;
+  }
+  dropSummaryWorker(worker) {
+    const current = this.summaryWorker === worker;
+    if (current) this.summaryWorker = null;
+    if (current && this.summaryInFlight !== null) {
+      this.summaryFailedAt.set(this.summaryInFlight, Date.now());
+      this.summaryInFlight = null;
+    }
+    try {
+      void worker.terminate();
+    } catch {
+    }
   }
   list(currentWorkspaces2 = []) {
     const settings = readSettings(this.dataDir);
@@ -9067,7 +9313,7 @@ var IndexAdminService = class {
     for (const dir of dirs) {
       if (ownedIndexKeys.has(dir)) continue;
       const projectDir = projectDirOf(this.dataDir, dir);
-      const summary = summarizeIndex(projectDir);
+      const summary = this.summaryOf(projectDir);
       const root = summary.projectRoot ? normalizeRoot(summary.projectRoot) : "";
       entries.set(`legacy:${dir}`, {
         key: `legacy:${dir}`,
@@ -9086,7 +9332,7 @@ var IndexAdminService = class {
     const projects = [];
     for (const entry of entries.values()) {
       const projectDir = projectDirOf(this.dataDir, entry.indexKey);
-      const summary = summarizeIndex(projectDir);
+      const summary = this.summaryOf(projectDir);
       const running = this.jobs.get(entry.key);
       const job = running ? cloneJob(running.snapshot) : cloneJobOrNull(this.lastJobs.get(entry.key));
       const stats = job && job.status === "running" ? {
@@ -9196,6 +9442,16 @@ var IndexAdminService = class {
   }
   async dispose() {
     for (const job of this.jobs.values()) job.cancelled = true;
+    this.summaryQueue.length = 0;
+    const worker = this.summaryWorker;
+    this.summaryWorker = null;
+    this.summaryInFlight = null;
+    if (worker) {
+      try {
+        await worker.terminate();
+      } catch {
+      }
+    }
     await Promise.all([...this.jobs.values()].map((job) => job.done.catch(() => void 0)));
   }
   resolveEntry(key) {
@@ -9210,7 +9466,7 @@ var IndexAdminService = class {
     if (normalized.startsWith("folder:")) {
       const rootKey = normalized.slice("folder:".length);
       const reg = readRegistry(this.dataDir).find((item) => item.key === rootKey);
-      const summary = summarizeIndex(projectDirOf(this.dataDir, rootKey));
+      const summary = this.summaryOf(projectDirOf(this.dataDir, rootKey));
       const root = reg ? normalizeRoot(reg.root) : summary.projectRoot ? normalizeRoot(summary.projectRoot) : "";
       if (!root) throw new Error(`Unknown folder project: ${normalized}. Open it once in ZCode first.`);
       return {
@@ -9229,7 +9485,7 @@ var IndexAdminService = class {
     }
     if (normalized.startsWith("legacy:")) {
       const dir = normalized.slice("legacy:".length);
-      const summary = summarizeIndex(projectDirOf(this.dataDir, dir));
+      const summary = this.summaryOf(projectDirOf(this.dataDir, dir));
       const root = summary.projectRoot ? normalizeRoot(summary.projectRoot) : "";
       return {
         key: normalized,
@@ -9363,7 +9619,12 @@ var service;
 async function activate(ctx) {
   const dataDir = ctx.extension.dataPath;
   const log = createLogger(join12(dataDir, "logs", "index.log"), "admin");
-  const admin = new IndexAdminService({ dataDir, pluginRoot: ctx.extension.path, log });
+  const admin = new IndexAdminService({
+    dataDir,
+    pluginRoot: ctx.extension.path,
+    log,
+    summaryWorkerPath: join12(ctx.extension.path, "summary-worker.mjs")
+  });
   service = admin;
   const tool = (description, inputSchema, handler) => ({
     description,

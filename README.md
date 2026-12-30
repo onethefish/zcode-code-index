@@ -27,6 +27,8 @@ ZCode 插件：为 ZCode 项目维护一份**持久的代码与文档索引**（
 
 「索引管理」面板列出 ZCode 的项目（名称、全部源文件夹、主源文件夹标记、目录缺失提示），以及不属于任何 ZCode 项目的独立文件夹/遗留索引目录，并显示每个项目的索引状态（已索引文件数、待处理、失败、符号数、引用数、文档章节数、占用空间、最近更新时间；更新中显示进度）：
 
+面板只读取索引目录内的轻量统计缓存 `summary.json`（由索引写入方维护），扩展宿主主线程不会打开索引数据库；缓存缺失的大型索引由后台 worker（`summary-worker.mjs`）统计并回写，期间项目卡片显示“正在后台统计索引数据…”。
+
 - 项目与源文件夹信息来自 ZCode 的本地项目库 `~/.zcode/v2/tasks-index.sqlite`（只读 `projects` / `project_roots` 表）。一个源文件夹还可能同时属于不同项目，因此索引目录与项目开关分开记录；单源文件夹项目继续使用原来的主源文件夹哈希目录。
 - **开关**：按项目启用 / 关闭代码索引，默认开启，作用于该项目的**全部源文件夹**。切换立即写入 `<dataDir>/settings.json`（项目级 `zcodeProjects.<projectId>.enabled`，并在各源文件夹的 `projects.<rootKey>.enabled` 写镜像以兼容旧版与共享文件夹），无需重启 ZCode 或重开会话：
   - 关闭后，属于该项目的 MCP 进程在约 2 秒内关闭数据库、停止后台索引并释放写锁；所有索引工具返回 `disabled: true` / `state: "disabled"`，hooks 不再提示模型查索引（SessionStart 会说明该项目已关闭）。
@@ -35,7 +37,7 @@ ZCode 插件：为 ZCode 项目维护一份**持久的代码与文档索引**（
 - **更新索引**：立即扫描项目的全部源文件夹并增量补齐变化文件（索引不存在时创建；目录不存在的源文件夹跳过）；后台任务运行，面板显示扫描 / 索引 / 等待其他会话写入的进度。多会话同时写同一项目时沿用文件锁，只有一个进程实际写库。
 - **删除索引**：关闭该项目的开关并删除该项目索引目录（`projects/<主源文件夹哈希>/index.sqlite*` 与 `index.lock`）。若某个会话仍持有数据库句柄（Windows 上无法直接删除），则写入同目录 `control.json`，对应 MCP 进程关闭自身句柄后完成删除；会话内下次调用时保持关闭状态，不会立刻重建。删除后保留项目项，重新打开开关并点「更新索引」即可重建。
 - **多源文件夹索引与路径**：项目只有一个源文件夹时，工具返回的路径仍相对主源文件夹（与旧版一致）；项目有多个源文件夹时，所有文件路径以绝对路径形式存储与返回，结果里的 `index.roots` / `index_status.roots` 列出全部源文件夹。`file` 参数支持绝对路径，或 `<源文件夹名>/<相对路径>`；`paths` 过滤支持相对路径（应用到每个源文件夹）、`<源文件夹名>/...` 或绝对路径。
-- **数据文件**：索引落在 `<dataDir>/projects/<key>/`（key = 主源文件夹路径哈希）；`<dataDir>/projects.jsonl` 记录最近打开过的文件夹；`<dataDir>/settings.json` 保存项目/文件夹开关；`<dataDir>/logs/index.log` 记录 MCP 与扩展面板的日志。`<dataDir>` 是 ZCode 提供给插件的 `ZCODE_PLUGIN_DATA`，与扩展入口的 `ctx.extension.dataPath` 相同。
+- **数据文件**：索引落在 `<dataDir>/projects/<key>/`（key = 主源文件夹路径哈希，含 `index.sqlite*` 与统计缓存 `summary.json`）；`<dataDir>/projects.jsonl` 记录最近打开过的文件夹；`<dataDir>/settings.json` 保存项目/文件夹开关；`<dataDir>/logs/index.log` 记录 MCP 与扩展面板的日志。`<dataDir>` 是 ZCode 提供给插件的 `ZCODE_PLUGIN_DATA`，与扩展入口的 `ctx.extension.dataPath` 相同。
 
 ## 工具
 

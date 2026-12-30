@@ -15,7 +15,8 @@ plugin/            静态清单与提示层（manifest、.mcp.json、hooks.json�
 src/mcp            会话进程：MCP server（8 个工具）、运行时开关 / 控制文件、hook 子命令
 src/extension      ZCode 扩展入口（activate/deactivate、视图工具、命令）
    │ 依赖
-src/admin          索引管理服务：列出 / 开关 / 更新 / 删除（与 MCP 进程共享锁与控制文件）
+src/admin          索引管理服务：列出 / 开关 / 更新 / 删除（与 MCP 进程共享锁与控制文件）；
+                   大型未缓存索引的统计由独立 worker（summary-worker）计算，不阻塞扩展宿主主线程
 src/query          定位符号、解析引用、引用查找、调用树、文档章节匹配与标题大纲（只读）
 src/index          流水线：文件集扫描 → stamp 差分 → worker 索引 → SQLite；摘要、控制文件
 src/config         按项目开关（settings.json：zcodeProjects + projects 镜像）
@@ -42,6 +43,7 @@ src/util           路径、日志、原子写
 | 项目与源文件夹 | `~/.zcode/v2/tasks-index.sqlite`（`projects` / `project_roots`） | ZCode 拥有；插件只读（按文件 mtime 缓存）；按工作目录反查项目并优先匹配主源文件夹 |
 | 延迟删除请求 | `<dataDir>/projects/<key>/control.json` | 面板写；MCP 进程在维护轮询中关闭自身句柄后删除索引文件并清除请求 |
 | 管理任务进度 | `IndexAdminService.jobs`（扩展进程内存） | 面板轮询 `list_projects` 读取；任务结束保留最近结果 |
+| 管理面板统计缓存 | `<dataDir>/projects/<key>/summary.json` | `IndexPipeline` 在扫描 / 索引（节流）/ 结束 / 关闭时写入；记录 `index.sqlite` 与 WAL 的 size/mtime 签名；`IndexAdminService` 只读它，不打开索引库；缓存缺失且库较大时由 `summary-worker.mjs` 后台计算并回写 |
 
 ## 事件顺序
 
@@ -75,8 +77,9 @@ indexing (runIndexing)
   ├─ 循环：pendingFiles（优先级路径优先）→ 分批 24 个 → 池执行
   │    worker: 读 → 二进制检查 → 解析 → 提取 → 结果 + hash（从不抛出）
   │    主线程: 一个事务写一批；失败则逐文件重试，坏文件标 error
+  │    后台期间每 30 秒做一次 wal_checkpoint(PASSIVE)，并节流刷新 summary.json
   ├─ 直到无 pending 或 20 轮
-  └─ 写 indexed_at，wal_checkpoint(TRUNCATE)，无 pending 时释放锁
+  └─ 写 indexed_at，wal_checkpoint(TRUNCATE)，刷新 summary.json，无 pending 时释放锁
 ```
 
 优先级：`prioritize(paths)` 直接 `stat` 这些文件，stamp 变了就立刻入队并插队，不等下一次扫描；索引运行期间全局扫描最疏 2 分钟一次，避免与写库争抢主线程。
@@ -91,7 +94,7 @@ indexing (runIndexing)
 
 ## 存储结构
 
-`node:sqlite`，WAL，`synchronous = NORMAL`，`wal_autocheckpoint = 0`（每轮索引结束 checkpoint 一次；Windows 上自动 checkpoint 让批量写入慢 5 倍）。
+`node:sqlite`，WAL，`synchronous = NORMAL`，`wal_autocheckpoint = 0`（Windows 上自动 checkpoint 让批量写入慢 5 倍），改为索引过程中每 30 秒 `wal_checkpoint(PASSIVE)` 一次、每轮结束 `wal_checkpoint(TRUNCATE)` 一次，并设 `journal_size_limit = 256MB`，避免进程被强杀时遗留数 GB 的 WAL（下次打开会触发漫长的 WAL 恢复）。
 
 | 表 | 内容 | 索引 |
 | --- | --- | --- |

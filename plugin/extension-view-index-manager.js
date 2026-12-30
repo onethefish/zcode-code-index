@@ -261,6 +261,7 @@
           jobProgress: "已完成 {done}/{total}",
           missing: "尚未建立索引",
           disabledHint: "索引已关闭：代理不会查询，该项目所有源文件夹也不会自动建立索引。",
+          statsPending: "正在后台统计索引数据，请稍候…",
           runtimeInfo: "数据目录：{dir}"
         },
         en: {
@@ -316,6 +317,7 @@
           jobProgress: "{done}/{total} done",
           missing: "No index yet",
           disabledHint: "Index is off: agents will not query it and none of this project's source folders will be indexed automatically.",
+          statsPending: "Collecting index statistics in the background…",
           runtimeInfo: "Data directory: {dir}"
         }
       };
@@ -549,6 +551,8 @@
         var stats = project.stats || {};
         var job = project.job;
         var running = !!(job && job.status === "running");
+        var statsPending = stats.statsPending === true && !running;
+        var pendingValue = statsPending ? "…" : null;
         var busy = !!state.busy[project.key];
         var confirming = state.confirmKey === project.key;
         var legacy = project.legacy === true;
@@ -572,6 +576,7 @@
           : !project.enabled
             ? '<div class="proj-hint">' + esc(t("disabledHint")) + '</div>'
             : (!project.indexExists && !running ? '<div class="proj-hint">' + esc(t("missing")) + '</div>' : "");
+        if (statsPending) hint += '<div class="proj-hint">' + esc(t("statsPending")) + '</div>';
 
         var deleteBtn = confirming
           ? '<button class="btn danger solid" type="button" data-action="confirm-delete" data-key="' + esc(project.key) + '"' + (busy ? " disabled" : "") + '>' + esc(t("confirmDelete")) + '</button>' +
@@ -603,12 +608,12 @@
           '</div>' +
           renderJob(job) +
           '<div class="stats">' +
-            statCell(t("filesIndexed"), fmtNumber(stats.filesIndexed)) +
-            statCell(t("pending"), fmtNumber(stats.filesPending), stats.filesPending > 0 ? "warn" : "") +
-            statCell(t("failed"), fmtNumber(stats.filesFailed), stats.filesFailed > 0 ? "danger" : "") +
-            statCell(t("symbols"), fmtNumber(stats.symbols)) +
-            statCell(t("refs"), fmtNumber(stats.refs)) +
-            statCell(t("docSections"), fmtNumber(stats.docSections)) +
+            statCell(t("filesIndexed"), pendingValue || fmtNumber(stats.filesIndexed)) +
+            statCell(t("pending"), pendingValue || fmtNumber(stats.filesPending), stats.filesPending > 0 ? "warn" : "") +
+            statCell(t("failed"), pendingValue || fmtNumber(stats.filesFailed), stats.filesFailed > 0 ? "danger" : "") +
+            statCell(t("symbols"), pendingValue || fmtNumber(stats.symbols)) +
+            statCell(t("refs"), pendingValue || fmtNumber(stats.refs)) +
+            statCell(t("docSections"), pendingValue || fmtNumber(stats.docSections)) +
             statCell(t("size"), fmtBytes(stats.bytes)) +
             statCell(t("updated"), fmtTime(stats.indexedAt)) +
           '</div>' +

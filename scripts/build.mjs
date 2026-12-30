@@ -42,6 +42,7 @@ async function bundle(entry, outfile, extra = {}) {
 await bundle("src/mcp/main.ts", join(outDir, "mcp-server.mjs"));
 await bundle("src/index/worker.ts", join(outDir, "index-worker.mjs"));
 await bundle("src/extension/main.ts", join(outDir, "extension-main.mjs"));
+await bundle("src/admin/summary-worker.ts", join(outDir, "summary-worker.mjs"));
 
 // The grammar list comes from the extractor registry so shipped assets cannot drift from code.
 const grammarListModule = join(root, "dist", "grammars.mjs");

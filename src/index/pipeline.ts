@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { indexableLangFor } from "../extract/runtime.js";
 import { INDEX_VERSION, IndexStore, type FileStamp } from "./store.js";
+import { indexStorageBytes, writeSummaryCache, type IndexSummary } from "./summary.js";
 import { scanFileSet, type ScannedFile, type ScanResult } from "./file-set.js";
 import { WorkerPool } from "./pool.js";
 import type { FileResult, IndexTaskFile } from "./protocol.js";
@@ -34,6 +35,10 @@ const SYNC_UPDATE_THRESHOLD = 2_000;
 const BATCH_SIZE = 24;
 const LOCK_STALE_MS = 15 * 60_000;
 const MAX_ROUNDS = 20;
+/** Minimum spacing between summary-cache writes while indexing (reads never open the database). */
+const SUMMARY_PUBLISH_INTERVAL_MS = 2_000;
+/** Folds the WAL back into the database regularly so a killed process cannot leave gigabytes behind. */
+const CHECKPOINT_INTERVAL_MS = 30_000;
 
 export interface IndexingProgress {
   done: number;
@@ -89,6 +94,7 @@ export class IndexPipeline {
   private readonly multiRoot: boolean;
   private readonly labelRoots: Map<string, string>;
   private readonly lockPath: string;
+  private readonly storePath: string;
   private readonly maxFileSizeBytes: number;
   private readonly rescanIntervalMs: number;
   private readonly exclude: string[] | undefined;
@@ -106,6 +112,7 @@ export class IndexPipeline {
   private indexedAt: number | null = null;
   private closed = false;
   private fatalError: string | null = null;
+  private lastSummaryAt = 0;
 
   private constructor(options: PipelineOptions) {
     this.root = normalizeRoot(options.root);
@@ -113,6 +120,7 @@ export class IndexPipeline {
     this.multiRoot = this.roots.length > 1;
     this.labelRoots = buildLabelRoots(this.roots);
     this.lockPath = options.lockPath;
+    this.storePath = options.storePath;
     this.maxFileSizeBytes = options.maxFileSizeBytes ?? DEFAULT_MAX_FILE_BYTES;
     this.rescanIntervalMs = options.rescanIntervalMs ?? DEFAULT_RESCAN_INTERVAL_MS;
     this.exclude = options.exclude;
@@ -141,9 +149,37 @@ export class IndexPipeline {
     }
     pipeline.store.setMeta("project_root", pipeline.root);
     pipeline.store.setMeta("project_roots", JSON.stringify(pipeline.roots));
+    pipeline.publishSummary(true);
     // Warm-up starts right away so the first query finds as much as possible already indexed.
     pipeline.scheduleScan();
     return pipeline;
+  }
+
+  /**
+   * Keeps the small summary cache in the project directory current so the Index
+   * Manager panel can show statistics without ever opening the database itself.
+   */
+  private publishSummary(force = false): void {
+    const now = Date.now();
+    if (!force && now - this.lastSummaryAt < SUMMARY_PUBLISH_INTERVAL_MS) return;
+    this.lastSummaryAt = now;
+    const projectDir = dirname(this.storePath);
+    const summary: IndexSummary = {
+      exists: true,
+      filesTotal: this.counters.files,
+      filesIndexed: this.counters.indexed,
+      filesPending: this.counters.pending,
+      filesFailed: this.counters.failed,
+      symbols: this.counters.symbols,
+      refs: this.counters.refs,
+      docSections: this.counters.sections,
+      indexedAt: this.indexedAt ? new Date(this.indexedAt).toISOString() : null,
+      indexVersion: INDEX_VERSION,
+      projectRoot: this.root,
+      projectRoots: [...this.roots],
+      bytes: indexStorageBytes(projectDir),
+    };
+    writeSummaryCache(projectDir, summary);
   }
 
   status(): IndexStatus {
@@ -260,6 +296,7 @@ export class IndexPipeline {
         this.counters.pending++;
       }
       this.log.debug("priority paths changed on disk", { files: changed.map(({ file }) => file.path) });
+      this.publishSummary();
     }
     if (!this.priority.length) return;
     this.scheduleIndexing();
@@ -365,6 +402,7 @@ export class IndexPipeline {
     await this.pool.terminate();
     this.releaseLock();
     this.store.close();
+    this.publishSummary(true);
   }
 
   private loadCounters(): void {
@@ -443,6 +481,7 @@ export class IndexPipeline {
     this.counters.refs -= removedCounts.refs;
     this.counters.sections -= removedCounts.sections;
     this.counters.pending = this.store.pendingCount();
+    this.publishSummary(true);
     this.log.info("scan complete", {
       via: scan.via,
       files: scan.files.length,
@@ -476,6 +515,7 @@ export class IndexPipeline {
     this.log.info("indexing started", { pending: total, mode: this.pool.inline ? "inline" : `${this.workerCount} workers` });
     const concurrency = this.pool.inline ? 1 : this.workerCount * 2;
     const timing = { bytes: 0, parseMs: 0, applyMs: 0, ipcMs: 0, rounds: 0 };
+    let lastCheckpointAt = Date.now();
     for (let round = 0; round < MAX_ROUNDS && !this.closed; round++) {
       timing.rounds++;
       const pending = this.store.pendingFiles(Number.MAX_SAFE_INTEGER, this.priority.splice(0));
@@ -500,6 +540,11 @@ export class IndexPipeline {
               this.indexing.done += batch.length;
               this.indexing.filesPerSecond = Math.round((this.indexing.done / Math.max(1, Date.now() - startedAt)) * 1000);
             }
+            if (Date.now() - lastCheckpointAt >= CHECKPOINT_INTERVAL_MS) {
+              lastCheckpointAt = Date.now();
+              this.store.checkpointPassive();
+              this.publishSummary(true);
+            }
           })
           .catch((error: unknown) => this.log.error("batch failed", { error: describe(error) }))
           .finally(() => inFlight.delete(promise));
@@ -517,6 +562,7 @@ export class IndexPipeline {
     this.indexedAt = Date.now();
     this.store.setMeta("indexed_at", String(this.indexedAt));
     this.store.checkpoint();
+    this.publishSummary(true);
     this.log.info("indexing finished", {
       done: this.indexing?.done ?? 0,
       rounds: timing.rounds,
@@ -534,21 +580,28 @@ export class IndexPipeline {
     try {
       return this.applyInTransaction(results);
     } catch (error) {
-      this.log.error("batch failed, applying its files one by one", { error: describe(error) });
-      let total = { bytes: 0, parseMs: 0 };
-      for (const result of results) {
-        try {
-          total = add(total, this.applyInTransaction([result]));
-        } catch (fileError) {
-          // The file itself is the problem: park it as failed instead of blocking the queue.
-          this.log.error("file failed to apply", { file: result.path, error: describe(fileError) });
-          this.store.markFile(result.fileId, "error", describe(fileError));
-          this.counters.failed++;
-          this.counters.pending--;
-        }
-      }
-      return total;
+      return this.applyOneByOne(results, error);
+    } finally {
+      this.publishSummary();
     }
+  }
+
+  /** Fallback when a batch write fails for a reason not tied to one file. */
+  private applyOneByOne(results: FileResult[], error: unknown): { bytes: number; parseMs: number } {
+    this.log.error("batch failed, applying its files one by one", { error: describe(error) });
+    let total = { bytes: 0, parseMs: 0 };
+    for (const result of results) {
+      try {
+        total = add(total, this.applyInTransaction([result]));
+      } catch (fileError) {
+        // The file itself is the problem: park it as failed instead of blocking the queue.
+        this.log.error("file failed to apply", { file: result.path, error: describe(fileError) });
+        this.store.markFile(result.fileId, "error", describe(fileError));
+        this.counters.failed++;
+        this.counters.pending--;
+      }
+    }
+    return total;
   }
 
   private applyInTransaction(results: FileResult[]): { bytes: number; parseMs: number } {

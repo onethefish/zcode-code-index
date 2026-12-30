@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { IndexAdminService } from "../../src/admin/service.js";
 import { isProjectEnabled, isProjectEnabledFor, readSettings } from "../../src/config/project-settings.js";
-import { projectDirOf, summarizeIndex } from "../../src/index/summary.js";
+import { projectDirOf, readIndexSummary, summarizeIndex, summaryCachePath } from "../../src/index/summary.js";
 import { registerProjectSync } from "../../src/projects/registry.js";
 import { clearZcodeProjectsCache } from "../../src/projects/zcode-projects.js";
 import { normalizeRoot, projectKey } from "../../src/util/paths.js";
@@ -137,6 +137,38 @@ describe("IndexAdminService", () => {
     expect(entry?.enabled).toBe(false);
     expect(entry?.indexExists).toBe(false);
     expect(entry?.stats.filesIndexed).toBe(0);
+  });
+
+  it("lists statistics from the summary cache and reports uncached large indexes as pending", async () => {
+    service.startUpdate("zcode:p-multi");
+    for (let attempt = 0; attempt < 150; attempt++) {
+      const entry = service.list().find((item) => item.key === "zcode:p-multi");
+      if (entry?.job?.status === "done") break;
+      await sleep(100);
+    }
+    const projectDir = projectDirOf(dataDir, projectKey(project));
+    expect(existsSync(summaryCachePath(projectDir))).toBe(true);
+    // With inline summarizing disabled, the cache alone must be enough to show full statistics.
+    const cached = readIndexSummary(projectDir, { syncMaxBytes: 0 });
+    expect(cached.statsPending).toBeFalsy();
+    expect(cached.filesIndexed).toBe(3);
+
+    // Without the cache, a large-database policy yields a pending placeholder instead of opening it.
+    await rm(summaryCachePath(projectDir), { force: true });
+    const pendingService = new IndexAdminService({
+      dataDir,
+      pluginRoot: project,
+      projectDbPath,
+      syncSummaryMaxBytes: 0,
+    });
+    try {
+      const pending = pendingService.list([{ root: project }]).find((item) => item.key === "zcode:p-multi");
+      expect(pending?.indexExists).toBe(true);
+      expect(pending?.stats.statsPending).toBe(true);
+      expect(pending?.stats.filesIndexed).toBe(0);
+    } finally {
+      await pendingService.dispose();
+    }
   });
 
   it("cancels a running update when the project is switched off", async () => {
