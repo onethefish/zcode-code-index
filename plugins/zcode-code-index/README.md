@@ -49,7 +49,7 @@ ZCode 插件：为 ZCode 项目维护一份**持久的代码与文档索引**（
 | `get_symbol_at` | 某行某列是什么符号、这个名字解析到哪个声明 | `file`、`line`、`column`（1-based） |
 | `find_references` | 谁引用 / 调用 / 继承 / 构造 / 注解了 X | `name`、`container`、`file`+`line`；返回 `references`（带 `confidence`）、`files`、`filesList`、`typeMentions`、`otherDeclarations` |
 | `analyze_calls` | 调用链：谁调用 X、X 调用了谁 | `name`、`direction: incoming\|outgoing`、`depth`、`maxNodes` |
-| `search_docs` | 在文档里查关键词 / 需求、设计、PRD、README 内容 | `query`（空白分词、AND；可匹配标题、标题路径与正文；短语可加引号，支持 `“”` / `「」`）、`paths`、`limit`；返回匹配章节的标题路径、行号、片段 |
+| `search_docs` | 在文档里查关键词 / 需求、设计、PRD、README 内容 | `query`（空白分词、默认 AND；可匹配标题、标题路径与正文；短语可加引号，支持 `“”` / `「」`）、`paths`、`limit`、`mode`（`auto` 默认：全部词无命中时自动放宽为任一词命中并按匹配词数排序；`all` 严格 AND；`any` 直接部分匹配）；返回匹配章节的标题路径、行号、片段（宽松匹配含 `matchedTerms`） |
 | `search_file` | 按文件名找文件（遵守 .gitignore） | `pattern`（glob） |
 | `index_status` | 索引进度、是否部分 / 过期 | 含 `docSections` 等统计 |
 

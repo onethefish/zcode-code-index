@@ -41891,12 +41891,14 @@ var IndexStore = class {
     );
   }
   /**
-   * Sections whose title, heading breadcrumb or body contains every given term
-   * (terms must already be lower-cased). Optional path prefixes narrow in SQL.
+   * Sections whose title, heading breadcrumb or body contains the given terms
+   * (terms must already be lower-cased). `match: "all"` requires every term,
+   * `match: "any"` returns sections containing at least one. Optional path
+   * prefixes narrow in SQL.
    */
-  searchDocSections(termsLower, prefixes = []) {
+  searchDocSections(termsLower, prefixes = [], match = "all") {
     if (termsLower.length === 0) return [];
-    const conditions = termsLower.map(() => "(instr(s.title_lower, ?) > 0 OR instr(s.path_lower, ?) > 0 OR instr(s.content_lower, ?) > 0)").join(" AND ");
+    const conditions = termsLower.map(() => "(instr(s.title_lower, ?) > 0 OR instr(s.path_lower, ?) > 0 OR instr(s.content_lower, ?) > 0)").join(match === "any" ? " OR " : " AND ");
     const parameters = termsLower.flatMap((term) => [term, term, term]);
     let filter = "";
     if (prefixes.length > 0) {
@@ -41904,7 +41906,7 @@ var IndexStore = class {
       for (const prefix of prefixes) parameters.push(prefix, `${escapeLike(prefix)}/%`);
     }
     return this.mapDocSections(
-      this.db.prepare(`${DOC_SECTION_SELECT} WHERE ${conditions}${filter} ORDER BY f.path, s.line, s.ordinal`).all(...parameters)
+      this.db.prepare(`${DOC_SECTION_SELECT} WHERE (${conditions})${filter} ORDER BY f.path, s.line, s.ordinal`).all(...parameters)
     );
   }
   symbolsByNameLower(nameLower) {
@@ -43253,19 +43255,27 @@ function splitDocTerms(query) {
   }
   return terms;
 }
-function findDocMatches(rows, terms, limit) {
+function findDocMatches(rows, terms, limit, options = {}) {
+  const requireAll = options.requireAll ?? true;
   const termsLower = terms.map((term) => term.toLowerCase());
   const scored = [];
   for (const row of rows) {
     const titleLower = row.title.toLowerCase();
     const pathLower = row.path.toLowerCase();
     const contentLowerAll = row.content.toLowerCase();
-    if (!termsLower.every((term) => titleLower.includes(term) || pathLower.includes(term) || contentLowerAll.includes(term))) continue;
+    const matchedIndices = [];
+    for (let index = 0; index < termsLower.length; index++) {
+      const term = termsLower[index];
+      if (titleLower.includes(term) || pathLower.includes(term) || contentLowerAll.includes(term)) matchedIndices.push(index);
+    }
+    if (requireAll ? matchedIndices.length !== termsLower.length : matchedIndices.length === 0) continue;
+    const matchedTermsLower = matchedIndices.map((index) => termsLower[index]);
+    const matchedCount = matchedIndices.length;
     let titleOccurrences = 0;
     let pathOccurrences = 0;
     let titleTerms = 0;
     let pathTerms = 0;
-    for (const term of termsLower) {
+    for (const term of matchedTermsLower) {
       const inTitle = countOccurrences(titleLower, term);
       if (inTitle > 0) {
         titleOccurrences += inTitle;
@@ -43282,7 +43292,7 @@ function findDocMatches(rows, terms, limit) {
     const lines = [];
     if (titleOccurrences > 0 || pathOccurrences > 0) {
       const header = pathOccurrences > 0 && row.path ? row.path : row.title;
-      lines.push({ line: row.line, text: clipSnippet(header, termsLower) });
+      lines.push({ line: row.line, text: clipSnippet(header, matchedTermsLower) });
     }
     const bodyLines = row.content.split("\n");
     for (let index = 0; index < bodyLines.length; index++) {
@@ -43290,11 +43300,11 @@ function findDocMatches(rows, terms, limit) {
       if (!text) continue;
       const lower = text.toLowerCase();
       let lineOccurrences = 0;
-      for (const term of termsLower) lineOccurrences += countOccurrences(lower, term);
+      for (const term of matchedTermsLower) lineOccurrences += countOccurrences(lower, term);
       if (lineOccurrences === 0) continue;
       occurrences += lineOccurrences;
       if (lines.length < MAX_LINES_PER_SECTION) {
-        lines.push({ line: row.contentStartLine + index, text: clipSnippet(text, termsLower) });
+        lines.push({ line: row.contentStartLine + index, text: clipSnippet(text, matchedTermsLower) });
       }
     }
     if (lines.length === 0) continue;
@@ -43308,14 +43318,21 @@ function findDocMatches(rows, terms, limit) {
       occurrences,
       lines
     };
+    if (!requireAll) match.matchedTerms = matchedIndices.map((index) => terms[index]);
     const headerTerms = titleTerms + pathTerms;
-    const score = occurrences + titleTerms * 10 + pathTerms * 4 + (headerTerms === termsLower.length && termsLower.length > 1 ? 5 : 0);
+    const occurrenceScore = Math.min(occurrences, 10);
+    const matchCountBonus = requireAll ? 0 : matchedCount * 30;
+    const score = (occurrenceScore + titleTerms * 10 + pathTerms * 4 + (headerTerms === matchedCount && matchedCount > 1 ? 5 : 0) + matchCountBonus) * hiddenPathFactor(row.file);
     scored.push({ match, score });
   }
   scored.sort(
     (a, b) => b.score - a.score || a.match.file.localeCompare(b.match.file) || a.match.line - b.match.line
   );
   return { total: scored.length, matches: scored.slice(0, limit).map((entry) => entry.match) };
+}
+function hiddenPathFactor(file2) {
+  const hidden = file2.split(/[\\/]/).some((segment) => segment.startsWith(".") && segment !== "." && segment !== "..");
+  return hidden ? 0.4 : 1;
 }
 function buildDocOutline(rows) {
   const headings = rows.filter((row) => row.level >= 1).sort((a, b) => a.line - b.line || a.ordinal - b.ordinal);
@@ -43779,21 +43796,37 @@ async function searchDocs(ctx, input2) {
   if (terms.length === 0) return { index: indexSummary(status), error: "Provide one or more keywords to search in documentation." };
   const limit = clamp(input2.limit ?? 20, 1, 200);
   const prefixes = normalizePrefixes(ctx, input2.paths);
-  const rows = ctx.pipeline.store.searchDocSections(
-    terms.map((term) => term.toLowerCase()),
-    prefixes
-  ).filter((row) => withinPrefixes(row.file, prefixes));
-  const found = findDocMatches(rows, terms, limit);
-  const emptyHint = terms.length > 1 ? "No section contains all terms (terms are AND-ed; quote a phrase for exact wording). Try fewer or broader terms." : "No matching documentation section. Indexed docs are Markdown (.md/.markdown/.mdx) and plain text (.txt); use paths to narrow or check index.partial/filesPending.";
-  return {
+  const termsLower = terms.map((term) => term.toLowerCase());
+  const requestedMode = input2.mode === "all" || input2.mode === "any" ? input2.mode : "auto";
+  const fetchRows = (match) => ctx.pipeline.store.searchDocSections(termsLower, prefixes, match).filter((row) => withinPrefixes(row.file, prefixes));
+  let fallback = false;
+  let relaxed = requestedMode === "any" && terms.length > 1;
+  let found = findDocMatches(fetchRows(relaxed ? "any" : "all"), terms, limit, { requireAll: !relaxed });
+  if (!relaxed && requestedMode === "auto" && terms.length > 1 && found.total === 0) {
+    const relaxedFound = findDocMatches(fetchRows("any"), terms, limit, { requireAll: false });
+    if (relaxedFound.total > 0) {
+      relaxed = true;
+      fallback = true;
+      found = relaxedFound;
+    }
+  }
+  let hint;
+  if (found.matches.length === 0) {
+    hint = terms.length > 1 ? requestedMode === "all" ? "No section contains all terms (terms are AND-ed; quote a phrase for exact wording). Remove a term, or use mode 'auto'/'any' to allow partial matches." : "No section contains any of the terms. Try fewer or broader terms, check index.partial/filesPending, or use paths to narrow." : "No matching documentation section. Indexed docs are Markdown (.md/.markdown/.mdx) and plain text (.txt); use paths to narrow or check index.partial/filesPending.";
+  } else if (fallback) {
+    hint = "No section contains all terms; showing sections that match at least one term, ranked by matched term count (`matchedTerms` lists them). Quote a phrase or use mode 'all' for strict AND.";
+  }
+  const result = {
     index: indexSummary(status),
     query,
     terms,
     total: found.total,
     truncated: found.total > found.matches.length,
-    matches: found.matches,
-    ...found.matches.length === 0 ? { hint: emptyHint } : {}
+    matches: found.matches
   };
+  if (relaxed) result.relaxed = true;
+  if (hint) result.hint = hint;
+  return result;
 }
 async function getFileStructure(ctx, input2) {
   const file2 = normalizeRelative(ctx, input2.file);
@@ -44022,7 +44055,7 @@ function clamp(value, min, max) {
 }
 
 // src/mcp/main.ts
-var VERSION = true ? "0.5.2" : "0.1.0-dev";
+var VERSION = true ? "0.5.3" : "0.1.0-dev";
 async function main() {
   const args2 = process.argv.slice(2);
   if (args2[0] === "hook") {
@@ -44098,11 +44131,12 @@ async function serve() {
     "search_docs",
     {
       title: "Search Documentation",
-      description: "Keyword search across indexed documentation files (Markdown .md/.markdown/.mdx and plain text .txt) in the workspace, returning matching sections with heading breadcrumbs, line numbers and snippets. Prefer this over grep whenever the question is about requirements, design docs, PRDs, READMEs or other documentation. Whitespace-separated terms must all appear in the same section; quote a phrase to match it verbatim." + indexNote,
+      description: "Keyword search across indexed documentation files (Markdown .md/.markdown/.mdx and plain text .txt) in the workspace, returning matching sections with heading breadcrumbs, line numbers and snippets. Prefer this over grep whenever the question is about requirements, design docs, PRDs, READMEs or other documentation. Whitespace-separated terms are AND-ed within a section by default; quote a phrase to match it verbatim. When no section contains all terms, mode 'auto' (the default) relaxes to sections matching any term, ranked by matched term count and annotated with `matchedTerms`." + indexNote,
       inputSchema: {
-        query: external_exports.string().min(1).describe("Keywords to search; multiple terms are AND-ed within a section."),
+        query: external_exports.string().min(1).describe("Keywords to search; multiple terms are AND-ed within a section (see mode for partial fallback)."),
         paths: external_exports.array(external_exports.string()).optional().describe("Only these project-relative directories/files."),
-        limit: external_exports.number().int().positive().optional().describe("Max matching sections, default 20.")
+        limit: external_exports.number().int().positive().optional().describe("Max matching sections, default 20."),
+        mode: external_exports.enum(["auto", "all", "any"]).optional().describe("auto (default): all terms, falling back to any term when nothing matches all; all: require every term; any: allow partial matches ranked by matched term count.")
       }
     },
     (input2) => guard((pipeline) => searchDocs({ pipeline, projectRoot: root }, input2))
@@ -44180,7 +44214,7 @@ async function serve() {
   await server.connect(new StdioServerTransport());
 }
 function json2(value) {
-  return { content: [{ type: "text", text: JSON.stringify(value, null, 1) }] };
+  return { content: [{ type: "text", text: JSON.stringify(value) }] };
 }
 function describe7(error62) {
   return error62 instanceof Error ? error62.stack ?? error62.message : String(error62);

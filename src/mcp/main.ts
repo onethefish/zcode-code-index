@@ -117,12 +117,16 @@ async function serve(): Promise<void> {
     {
       title: "Search Documentation",
       description:
-        "Keyword search across indexed documentation files (Markdown .md/.markdown/.mdx and plain text .txt) in the workspace, returning matching sections with heading breadcrumbs, line numbers and snippets. Prefer this over grep whenever the question is about requirements, design docs, PRDs, READMEs or other documentation. Whitespace-separated terms must all appear in the same section; quote a phrase to match it verbatim." +
+        "Keyword search across indexed documentation files (Markdown .md/.markdown/.mdx and plain text .txt) in the workspace, returning matching sections with heading breadcrumbs, line numbers and snippets. Prefer this over grep whenever the question is about requirements, design docs, PRDs, READMEs or other documentation. Whitespace-separated terms are AND-ed within a section by default; quote a phrase to match it verbatim. When no section contains all terms, mode 'auto' (the default) relaxes to sections matching any term, ranked by matched term count and annotated with `matchedTerms`." +
         indexNote,
       inputSchema: {
-        query: z.string().min(1).describe("Keywords to search; multiple terms are AND-ed within a section."),
+        query: z.string().min(1).describe("Keywords to search; multiple terms are AND-ed within a section (see mode for partial fallback)."),
         paths: z.array(z.string()).optional().describe("Only these project-relative directories/files."),
         limit: z.number().int().positive().optional().describe("Max matching sections, default 20."),
+        mode: z
+          .enum(["auto", "all", "any"])
+          .optional()
+          .describe("auto (default): all terms, falling back to any term when nothing matches all; all: require every term; any: allow partial matches ranked by matched term count."),
       },
     },
     (input) => guard((pipeline) => searchDocs({ pipeline, projectRoot: root }, input)),
@@ -219,7 +223,8 @@ async function serve(): Promise<void> {
 }
 
 function json(value: unknown): CallToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(value, null, 1) }] };
+  // Compact JSON keeps large symbol/doc results from bloating the model's context.
+  return { content: [{ type: "text", text: JSON.stringify(value) }] };
 }
 
 function describe(error: unknown): string {

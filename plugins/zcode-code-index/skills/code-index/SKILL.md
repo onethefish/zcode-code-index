@@ -17,14 +17,14 @@ license: MIT
 | 这一行上的名字是什么 / 跳转到定义 | `get_symbol_at` |
 | 谁用了 X / 谁继承、实现、构造了 X | `find_references` |
 | 谁调用 X / X 调用了谁 / 调用链、影响范围 | `analyze_calls`（`incoming` = 调用者，`outgoing` = 被调用） |
-| 在文档里查关键词 / 需求 / 设计 / PRD / README 内容 | `search_docs`：返回匹配章节（标题路径、行号、片段）；多个词为 AND，短语可加引号 |
+| 在文档里查关键词 / 需求 / 设计 / PRD / README 内容 | `search_docs`：返回匹配章节（标题路径、行号、片段）；多个词默认为 AND，无全匹配时自动放宽为部分匹配（按匹配词数排序，带 `matchedTerms`），短语可加引号 |
 | 按文件名找文件（遵守 .gitignore） | `search_file` |
 | 结果不全、确认索引进度 | `index_status` |
 
 ## 规则
 
 1. 只要问题能落到“名字 → 声明 / 引用 / 调用”，**先查索引**，再按需 `Read` 具体行复核。不要用 grep 搜类名、函数名来推调用链：同名无关函数会混进来。
-2. 查文档内容（需求/设计/PRD/README/规范里的关键词）**先查 `search_docs`**，不要一上来就 `grep`；用返回的标题路径和行号再决定 `Read` 哪些范围。文档只索引 Markdown（`.md` / `.markdown` / `.mdx`）与纯文本（`.txt`），其他格式（PDF、Word 等）仍用常规工具。
+2. 查文档内容（需求/设计/PRD/README/规范里的关键词）**先查 `search_docs`**，不要一上来就 `grep`；用返回的标题路径和行号再决定 `Read` 哪些范围。多个关键词默认 AND，若没有任何章节包含全部词会自动放宽为部分匹配（按匹配词数排序，带 `matchedTerms`）；需要严格全匹配可传 `mode: "all"`。文档只索引 Markdown（`.md` / `.markdown` / `.mdx`）与纯文本（`.txt`），其他格式（PDF、Word 等）仍用常规工具。
 3. 同名声明多时，用 `container`（外层类型或命名空间）或 `file` + `line` 消歧；结果里的 `otherDeclarations` 提示还有同名声明。
 4. 每个结果带 `index` 块：`partial: true` 表示仍在后台索引，结果可能不全，看 `progress` 后稍后重试或换更具体的查询；`stale: true` 表示文件列表较久没刷新。
 5. `confidence` 为 `low` / `medium` 的解析是按名字 + import / 包规则推断的（tree-sitter 不做类型检查）。关键结论要 `Read` 对应位置确认后再引用。

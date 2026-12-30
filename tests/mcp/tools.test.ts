@@ -210,6 +210,38 @@ public class Other {
     expect(none.hint).toBeTruthy();
   });
 
+  it("relaxes multi-term documentation searches only when strict AND finds nothing", async () => {
+    const relaxed = (await searchDocs(ctx, { query: "动态 提醒 不存在" })) as {
+      relaxed?: boolean;
+      hint?: string;
+      total: number;
+      matches: Array<{ file: string; heading: string; matchedTerms?: string[] }>;
+    };
+    expect(relaxed.relaxed).toBe(true);
+    expect(relaxed.hint).toMatch(/at least one term/);
+    expect(relaxed.total).toBe(3);
+    expect(relaxed.matches[0]).toMatchObject({ heading: "动态页签", matchedTerms: ["动态", "提醒"] });
+    expect(relaxed.matches.map((match) => match.file)).toContain("docs/notes.txt");
+
+    const strict = (await searchDocs(ctx, { query: "动态 提醒 不存在", mode: "all" })) as {
+      relaxed?: boolean;
+      hint?: string;
+      matches: unknown[];
+    };
+    expect(strict.matches).toEqual([]);
+    expect(strict.relaxed).toBeUndefined();
+    expect(strict.hint).toMatch(/AND/);
+
+    const any = (await searchDocs(ctx, { query: "动态 提醒", mode: "any" })) as {
+      relaxed?: boolean;
+      total: number;
+      matches: Array<{ heading: string; matchedTerms?: string[] }>;
+    };
+    expect(any.relaxed).toBe(true);
+    expect(any.total).toBe(3);
+    expect(any.matches[0]).toMatchObject({ heading: "动态页签", matchedTerms: ["动态", "提醒"] });
+  });
+
   it("returns markdown headings as a nested document outline", async () => {
     const structure = (await getFileStructure(ctx, { file: "docs/prd.md" })) as {
       kind: string;

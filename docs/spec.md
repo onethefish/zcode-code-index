@@ -26,7 +26,7 @@ MCP server `code-index`（stdio，Node ≥ 24），工具：
 - `get_symbol_at(file, line, column)` → `symbol, ref, resolved.resolutions[{symbol, confidence, score}]`
 - `find_references(name, container?, file?, line?, kind?)` → `references[{file, line, column, kind, receiver, confidence}], files, filesList, typeMentions, otherDeclarations`
 - `analyze_calls(name, container?, file?, line?, direction, depth?, maxNodes?)` → `tree{symbol, file, line, children[{symbol|fileLevel, via[]}]}`
-- `search_docs(query, paths?, limit?)` → `matches[{file, heading, headingPath, level, line, endLine, occurrences, lines[{line, text}]}], total, truncated, index`；query 空白分词为 AND（每个词需出现在同一章节的标题、标题路径或正文中），双引号/中文引号内为短语，不区分大小写、支持中文子串；`paths` 在 SQL 中下推过滤
+- `search_docs(query, paths?, limit?, mode?)` → `matches[{file, heading, headingPath, level, line, endLine, occurrences, lines[{line, text}], matchedTerms?}], total, truncated, relaxed?, index`；query 空白分词默认 AND（每个词需出现在同一章节的标题、标题路径或正文中），双引号/中文引号内为短语，不区分大小写、支持中文子串；`paths` 在 SQL 中下推过滤；`mode: "auto"`（默认）在全部词无命中时放宽为任一词命中、按匹配词数与相关度排序并附带 `matchedTerms`/`relaxed: true`/`hint`，`mode: "all"` 严格 AND，`mode: "any"` 直接部分匹配；排序对出现次数封顶并降低隐藏目录权重
 - `search_file(pattern)` → `files[]`
 - `index_status()` → `state, filesIndexed, filesPending, filesFailed, symbols, references, docSections, indexing, partial, stale, projectRoot, roots`
 

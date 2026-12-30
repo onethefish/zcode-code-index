@@ -57,4 +57,43 @@ describe("documentation query helpers", () => {
     expect(text.startsWith("…")).toBe(true);
     expect(text.endsWith("…")).toBe(true);
   });
+
+  it("ranks relaxed any-term matches by matched term count and reports matchedTerms", () => {
+    const rows = [
+      row({ id: 1, file: "docs/live.md", title: "直播审核", path: "直播审核", contentStartLine: 2, content: "直播与审核流程" }),
+      row({ id: 2, file: "docs/partial.md", title: "其他", path: "其他", contentStartLine: 2, content: "只提到直播" }),
+      row({ id: 3, file: "docs/audit.md", title: "审核说明", path: "审核说明", contentStartLine: 2, content: "只提到审核" }),
+    ];
+    const found = findDocMatches(rows, ["直播", "审核"], 10, { requireAll: false });
+    expect(found.total).toBe(3);
+    expect(found.matches[0]).toMatchObject({ file: "docs/live.md", matchedTerms: ["直播", "审核"] });
+    expect(found.matches[1]).toMatchObject({ file: "docs/audit.md", matchedTerms: ["审核"] });
+    expect(found.matches[2]).toMatchObject({ file: "docs/partial.md", matchedTerms: ["直播"] });
+    // Strict matching produces the same payload without matchedTerms.
+    const strict = findDocMatches(rows, ["直播", "审核"], 10);
+    expect(strict.matches).toHaveLength(1);
+    expect(strict.matches[0]!.matchedTerms).toBeUndefined();
+  });
+
+  it("demotes hidden tooling directories and caps repeated occurrences", () => {
+    const hidden = findDocMatches(
+      [
+        row({ id: 1, file: ".spec-flow-kit/spec.md", title: "动态", path: "动态", contentStartLine: 2, content: "动态" }),
+        row({ id: 2, file: "docs/guide.md", title: "动态", path: "动态", contentStartLine: 2, content: "动态" }),
+      ],
+      ["动态"],
+      10,
+    );
+    expect(hidden.matches.map((match) => match.file)).toEqual(["docs/guide.md", ".spec-flow-kit/spec.md"]);
+
+    const noisy = findDocMatches(
+      [
+        row({ id: 1, file: "docs/noisy.md", title: "其他", path: "其他", contentStartLine: 2, content: Array.from({ length: 200 }, () => "动态").join(" ") }),
+        row({ id: 2, file: "docs/focused.md", title: "动态页签", path: "动态页签", contentStartLine: 2, content: "动态展示" }),
+      ],
+      ["动态"],
+      10,
+    );
+    expect(noisy.matches[0]!.file).toBe("docs/focused.md");
+  });
 });

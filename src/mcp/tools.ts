@@ -162,11 +162,14 @@ function relevance(symbol: SymbolRow, lower: string): number {
 
 /**
  * Keyword search across indexed documentation (Markdown/MDX and plain text).
- * Whitespace-separated terms must all occur in the same section (title or body).
+ * By default whitespace-separated terms are AND-ed within a section; when that
+ * finds nothing (`mode: "auto"`), it falls back to sections matching any term,
+ * ranked by how many terms matched. `mode: "all"` keeps strict AND and
+ * `mode: "any"` opts into partial matches directly.
  */
 export async function searchDocs(
   ctx: ToolContext,
-  input: { query: string; paths?: string[]; limit?: number },
+  input: { query: string; paths?: string[]; limit?: number; mode?: "auto" | "all" | "any" },
 ): Promise<unknown> {
   const status = await ctx.pipeline.ensureFresh();
   const query = input.query.trim();
@@ -174,26 +177,44 @@ export async function searchDocs(
   if (terms.length === 0) return { index: indexSummary(status), error: "Provide one or more keywords to search in documentation." };
   const limit = clamp(input.limit ?? 20, 1, 200);
   const prefixes = normalizePrefixes(ctx, input.paths);
-  const rows = ctx.pipeline.store
-    .searchDocSections(
-      terms.map((term) => term.toLowerCase()),
-      prefixes,
-    )
-    .filter((row) => withinPrefixes(row.file, prefixes));
-  const found = findDocMatches(rows, terms, limit);
-  const emptyHint =
-    terms.length > 1
-      ? "No section contains all terms (terms are AND-ed; quote a phrase for exact wording). Try fewer or broader terms."
-      : "No matching documentation section. Indexed docs are Markdown (.md/.markdown/.mdx) and plain text (.txt); use paths to narrow or check index.partial/filesPending.";
-  return {
+  const termsLower = terms.map((term) => term.toLowerCase());
+  const requestedMode = input.mode === "all" || input.mode === "any" ? input.mode : "auto";
+  const fetchRows = (match: "all" | "any") =>
+    ctx.pipeline.store.searchDocSections(termsLower, prefixes, match).filter((row) => withinPrefixes(row.file, prefixes));
+  let fallback = false;
+  let relaxed = requestedMode === "any" && terms.length > 1;
+  let found = findDocMatches(fetchRows(relaxed ? "any" : "all"), terms, limit, { requireAll: !relaxed });
+  if (!relaxed && requestedMode === "auto" && terms.length > 1 && found.total === 0) {
+    const relaxedFound = findDocMatches(fetchRows("any"), terms, limit, { requireAll: false });
+    if (relaxedFound.total > 0) {
+      relaxed = true;
+      fallback = true;
+      found = relaxedFound;
+    }
+  }
+  let hint: string | undefined;
+  if (found.matches.length === 0) {
+    hint =
+      terms.length > 1
+        ? requestedMode === "all"
+          ? "No section contains all terms (terms are AND-ed; quote a phrase for exact wording). Remove a term, or use mode 'auto'/'any' to allow partial matches."
+          : "No section contains any of the terms. Try fewer or broader terms, check index.partial/filesPending, or use paths to narrow."
+        : "No matching documentation section. Indexed docs are Markdown (.md/.markdown/.mdx) and plain text (.txt); use paths to narrow or check index.partial/filesPending.";
+  } else if (fallback) {
+    hint =
+      "No section contains all terms; showing sections that match at least one term, ranked by matched term count (`matchedTerms` lists them). Quote a phrase or use mode 'all' for strict AND.";
+  }
+  const result: Record<string, unknown> = {
     index: indexSummary(status),
     query,
     terms,
     total: found.total,
     truncated: found.total > found.matches.length,
     matches: found.matches,
-    ...(found.matches.length === 0 ? { hint: emptyHint } : {}),
   };
+  if (relaxed) result.relaxed = true;
+  if (hint) result.hint = hint;
+  return result;
 }
 
 interface OutlineNode {

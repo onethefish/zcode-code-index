@@ -19,6 +19,13 @@ export interface DocSectionMatch {
   endLine: number;
   occurrences: number;
   lines: DocLineHit[];
+  /** Original query terms found in this section; only present for any-term (relaxed) matches. */
+  matchedTerms?: string[];
+}
+
+export interface DocMatchOptions {
+  /** Require every term to occur in the section. Default true; false ranks by how many terms match. */
+  requireAll?: boolean;
 }
 
 export interface DocOutlineNode {
@@ -73,9 +80,17 @@ export function splitDocTerms(query: string): string[] {
 
 /**
  * Scores the sections returned by the store for a query and builds per-line hits.
- * Every term must appear in the section (title or body), as enforced by the SQL filter.
+ * With `requireAll` (the default) every term must appear in the section (title or
+ * body), as enforced by the SQL filter. With `requireAll: false`, sections matching
+ * at least one term are returned, ranked first by how many terms matched.
  */
-export function findDocMatches(rows: DocSectionRow[], terms: string[], limit: number): { total: number; matches: DocSectionMatch[] } {
+export function findDocMatches(
+  rows: DocSectionRow[],
+  terms: string[],
+  limit: number,
+  options: DocMatchOptions = {},
+): { total: number; matches: DocSectionMatch[] } {
+  const requireAll = options.requireAll ?? true;
   const termsLower = terms.map((term) => term.toLowerCase());
   const scored: Array<{ match: DocSectionMatch; score: number }> = [];
   for (const row of rows) {
@@ -83,12 +98,19 @@ export function findDocMatches(rows: DocSectionRow[], terms: string[], limit: nu
     const pathLower = row.path.toLowerCase();
     const contentLowerAll = row.content.toLowerCase();
     // Defensive: the SQL filter already enforces this, but keep the function correct on raw input.
-    if (!termsLower.every((term) => titleLower.includes(term) || pathLower.includes(term) || contentLowerAll.includes(term))) continue;
+    const matchedIndices: number[] = [];
+    for (let index = 0; index < termsLower.length; index++) {
+      const term = termsLower[index]!;
+      if (titleLower.includes(term) || pathLower.includes(term) || contentLowerAll.includes(term)) matchedIndices.push(index);
+    }
+    if (requireAll ? matchedIndices.length !== termsLower.length : matchedIndices.length === 0) continue;
+    const matchedTermsLower = matchedIndices.map((index) => termsLower[index]!);
+    const matchedCount = matchedIndices.length;
     let titleOccurrences = 0;
     let pathOccurrences = 0;
     let titleTerms = 0;
     let pathTerms = 0;
-    for (const term of termsLower) {
+    for (const term of matchedTermsLower) {
       const inTitle = countOccurrences(titleLower, term);
       if (inTitle > 0) {
         titleOccurrences += inTitle;
@@ -106,7 +128,7 @@ export function findDocMatches(rows: DocSectionRow[], terms: string[], limit: nu
     if (titleOccurrences > 0 || pathOccurrences > 0) {
       // Show the breadcrumb when an ancestor heading matched; it also contains this heading's title.
       const header = pathOccurrences > 0 && row.path ? row.path : row.title;
-      lines.push({ line: row.line, text: clipSnippet(header, termsLower) });
+      lines.push({ line: row.line, text: clipSnippet(header, matchedTermsLower) });
     }
     const bodyLines = row.content.split("\n");
     for (let index = 0; index < bodyLines.length; index++) {
@@ -114,11 +136,11 @@ export function findDocMatches(rows: DocSectionRow[], terms: string[], limit: nu
       if (!text) continue;
       const lower = text.toLowerCase();
       let lineOccurrences = 0;
-      for (const term of termsLower) lineOccurrences += countOccurrences(lower, term);
+      for (const term of matchedTermsLower) lineOccurrences += countOccurrences(lower, term);
       if (lineOccurrences === 0) continue;
       occurrences += lineOccurrences;
       if (lines.length < MAX_LINES_PER_SECTION) {
-        lines.push({ line: row.contentStartLine + index, text: clipSnippet(text, termsLower) });
+        lines.push({ line: row.contentStartLine + index, text: clipSnippet(text, matchedTermsLower) });
       }
     }
     if (lines.length === 0) continue;
@@ -132,8 +154,18 @@ export function findDocMatches(rows: DocSectionRow[], terms: string[], limit: nu
       occurrences,
       lines,
     };
+    if (!requireAll) match.matchedTerms = matchedIndices.map((index) => terms[index]!);
     const headerTerms = titleTerms + pathTerms;
-    const score = occurrences + titleTerms * 10 + pathTerms * 4 + (headerTerms === termsLower.length && termsLower.length > 1 ? 5 : 0);
+    // Cap raw repetition so a huge section repeating one word cannot drown out focused matches.
+    const occurrenceScore = Math.min(occurrences, 10);
+    const matchCountBonus = requireAll ? 0 : matchedCount * 30;
+    const score =
+      (occurrenceScore +
+        titleTerms * 10 +
+        pathTerms * 4 +
+        (headerTerms === matchedCount && matchedCount > 1 ? 5 : 0) +
+        matchCountBonus) *
+      hiddenPathFactor(row.file);
     scored.push({ match, score });
   }
   scored.sort(
@@ -143,6 +175,12 @@ export function findDocMatches(rows: DocSectionRow[], terms: string[], limit: nu
       a.match.line - b.match.line,
   );
   return { total: scored.length, matches: scored.slice(0, limit).map((entry) => entry.match) };
+}
+
+/** Tooling/spec folders that live in dot-directories are useful but rarely the primary docs. */
+function hiddenPathFactor(file: string): number {
+  const hidden = file.split(/[\\/]/).some((segment) => segment.startsWith(".") && segment !== "." && segment !== "..");
+  return hidden ? 0.4 : 1;
 }
 
 /** Nested heading outline of one document (preamble/plain text has no headings). */

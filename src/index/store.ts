@@ -486,14 +486,16 @@ export class IndexStore {
   }
 
   /**
-   * Sections whose title, heading breadcrumb or body contains every given term
-   * (terms must already be lower-cased). Optional path prefixes narrow in SQL.
+   * Sections whose title, heading breadcrumb or body contains the given terms
+   * (terms must already be lower-cased). `match: "all"` requires every term,
+   * `match: "any"` returns sections containing at least one. Optional path
+   * prefixes narrow in SQL.
    */
-  searchDocSections(termsLower: string[], prefixes: string[] = []): DocSectionRow[] {
+  searchDocSections(termsLower: string[], prefixes: string[] = [], match: "all" | "any" = "all"): DocSectionRow[] {
     if (termsLower.length === 0) return [];
     const conditions = termsLower
       .map(() => "(instr(s.title_lower, ?) > 0 OR instr(s.path_lower, ?) > 0 OR instr(s.content_lower, ?) > 0)")
-      .join(" AND ");
+      .join(match === "any" ? " OR " : " AND ");
     const parameters: string[] = termsLower.flatMap((term) => [term, term, term]);
     let filter = "";
     if (prefixes.length > 0) {
@@ -501,7 +503,9 @@ export class IndexStore {
       for (const prefix of prefixes) parameters.push(prefix, `${escapeLike(prefix)}/%`);
     }
     return this.mapDocSections(
-      this.db.prepare(`${DOC_SECTION_SELECT} WHERE ${conditions}${filter} ORDER BY f.path, s.line, s.ordinal`).all(...parameters),
+      this.db
+        .prepare(`${DOC_SECTION_SELECT} WHERE (${conditions})${filter} ORDER BY f.path, s.line, s.ordinal`)
+        .all(...parameters),
     );
   }
 
