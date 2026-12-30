@@ -1,8 +1,22 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { resolveProjectForRoot, type ResolvedProject } from "../projects/context.js";
+import { writeFileAtomicSync } from "../util/atomic.js";
+import { projectKey } from "../util/paths.js";
 
-export type HookKind = "session-start" | "prompt";
+export type HookKind = "session-start" | "prompt" | "pre-tool" | "post-tool";
 
 /** Words that mark a question about symbols or their relationships. */
 const SYMBOL_PROMPT_TRIGGERS =
@@ -16,9 +30,66 @@ const TOOL_POINTER =
   "Use the code-index tools before grep or broad Explore sweeps: search_symbol, get_file_structure, get_symbol_at, find_references, analyze_calls and search_file for code symbols, outlines, calls and files, " +
   "and search_docs for keyword search across indexed documentation (Markdown/plain text: PRDs, design docs, READMEs, specs). Verify with Read before citing.";
 
+const INDEX_TOOL_NAMES = new Set([
+  "search_symbol",
+  "get_file_structure",
+  "get_symbol_at",
+  "find_references",
+  "analyze_calls",
+  "search_docs",
+  "search_file",
+  "index_status",
+]);
+
+/** Broad searches allowed without using the index before a reminder is injected. */
+const REMIND_AFTER_MISSES = 2;
+/** A PostToolUse search touching this many files is broad even on the first miss. */
+const LARGE_SEARCH_FILES = 10;
+/** Directories the index does not cover; Grep/Glob scoped inside them gets no reminder. */
+const UNINDEXED_DIRS = new Set(["node_modules", ".git", "dist", "build", "out", "coverage", "target", "vendor"]);
+const STATE_DIR = "hook-state";
+const STATE_TTL_MS = 7 * 24 * 60 * 60_000;
+const LOCK_STALE_MS = 5_000;
+const LOCK_WAIT_MS = 400;
+const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
+
+export const SUBAGENT_GUIDANCE_MARKER = "[code-index subagent guidance]";
+export const SUBAGENT_INDEX_GUIDANCE = [
+  SUBAGENT_GUIDANCE_MARKER,
+  "This workspace has a code-index MCP server. Before broad grep/Explore, use it for symbol, reference, call-chain and documentation questions:",
+  "- search_symbol / get_symbol_at: find definitions and resolve names",
+  "- get_file_structure: outline a file (or document headings) before reading",
+  "- find_references / analyze_calls: usages and call hierarchy",
+  "- search_docs: keyword/section search in Markdown/plain-text docs",
+  "- search_file: git-aware filename search",
+  "- index_status: check progress; every result has an `index` block (partial/stale)",
+  'Fall back to grep/Read only when the index cannot answer (locals, string literals, unsupported files) or a tool returns state "disabled". Verify key conclusions with Read.',
+].join("\n");
+
+interface ToolWatchState {
+  version: 1;
+  sessionId: string;
+  cwd: string;
+  updatedAt: number;
+  indexCalls: number;
+  lastIndexAt: number | null;
+  lastIndexToolUseId?: string;
+  consecutiveSearchCalls: number;
+  reminderShown: boolean;
+  reminderAt: number | null;
+  lastBroadToolUseId?: string;
+  lastBroadAt?: number;
+}
+
+interface BroadTool {
+  kind: "grep" | "glob" | "explore";
+  label: string;
+}
+
 /**
  * `mcp-server.mjs hook <kind>`: prints a hook JSON on stdout for the plugin's
- * SessionStart / UserPromptSubmit hooks. Never fails: any problem prints nothing.
+ * SessionStart / UserPromptSubmit / PreToolUse / PostToolUse hooks. Never fails:
+ * any problem prints nothing.
  */
 export async function runHook(
   kind: HookKind,
@@ -28,7 +99,12 @@ export async function runHook(
   try {
     const payload = await readJson(streams.stdin);
     const cwd = typeof payload?.cwd === "string" && payload.cwd ? payload.cwd : (env.ZCODE_PROJECT_DIR ?? env.CLAUDE_PROJECT_DIR ?? process.cwd());
-    const dataDir = env.ZCODE_PLUGIN_DATA ?? env.CLAUDE_PLUGIN_DATA;
+    const dataDir = env.ZCODE_PLUGIN_DATA ?? env.CLAUDE_PLUGIN_DATA ?? join(homedir(), ".zcode-code-index");
+    if (kind === "pre-tool" || kind === "post-tool") {
+      const output = toolHookOutput(kind, payload, cwd, dataDir, env);
+      if (output) streams.stdout.write(`${JSON.stringify({ hookSpecificOutput: output })}\n`);
+      return;
+    }
     const project = resolveProjectForRoot(cwd, dataDir);
     const disabled = !project.enabled;
     let context: string | undefined;
@@ -48,6 +124,82 @@ export async function runHook(
   } catch {
     // Hooks must never block a session; silence is the failure mode.
   }
+}
+
+/** PreToolUse / PostToolUse: subagent prompt guidance, broad-search reminders and per-session usage stats. */
+function toolHookOutput(
+  kind: "pre-tool" | "post-tool",
+  payload: Record<string, unknown> | undefined,
+  cwd: string,
+  dataDir: string,
+  env: NodeJS.ProcessEnv,
+): Record<string, unknown> | undefined {
+  if (!payload) return undefined;
+  const toolName = typeof payload.tool_name === "string" ? payload.tool_name : "";
+  if (!toolName) return undefined;
+  const project = resolveProjectForRoot(cwd, dataDir);
+  const sessionId = readSessionId(payload, env, cwd);
+  if (!project.enabled) {
+    clearWatchCounters(dataDir, sessionId, cwd);
+    return undefined;
+  }
+  const now = Date.now();
+  const toolInput = payload.tool_input;
+  const toolUseId = typeof payload.tool_use_id === "string" ? payload.tool_use_id : "";
+
+  if (kind === "pre-tool") {
+    if (isIndexTool(toolName)) {
+      updateWatchState(dataDir, sessionId, cwd, (state) => {
+        if (!toolUseId || state.lastIndexToolUseId !== toolUseId) state.indexCalls += 1;
+        state.lastIndexToolUseId = toolUseId || undefined;
+        state.lastIndexAt = now;
+        state.consecutiveSearchCalls = 0;
+        state.reminderShown = false;
+      });
+      return undefined;
+    }
+
+    // Fixed index-tool guidance is appended to every subagent dispatch prompt (the hook
+    // runs for the main session and, where the host applies hooks to child sessions, for
+    // subagent tool calls too, so the guidance stays effective either way).
+    const updatedInput = isAgentTool(toolName) ? withSubagentGuidance(toolInput) : undefined;
+    const broad = detectBroadTool(toolName, toolInput, cwd);
+    let reminder: string | undefined;
+    if (broad) {
+      reminder = updateWatchState(dataDir, sessionId, cwd, (state) => {
+        if (!toolUseId || state.lastBroadToolUseId !== toolUseId) {
+          state.consecutiveSearchCalls += 1;
+          state.lastBroadToolUseId = toolUseId || undefined;
+        }
+        state.lastBroadAt = now;
+        if (!state.reminderShown && state.consecutiveSearchCalls >= REMIND_AFTER_MISSES) {
+          state.reminderShown = true;
+          state.reminderAt = now;
+          return broadReminder(broad, "pre", false);
+        }
+        return undefined;
+      });
+    }
+    if (updatedInput === undefined && reminder === undefined) return undefined;
+    const output: Record<string, unknown> = { hookEventName: "PreToolUse" };
+    if (updatedInput !== undefined) output.updatedInput = updatedInput;
+    if (reminder !== undefined) output.additionalContext = reminder;
+    return output;
+  }
+
+  if (isIndexTool(toolName)) return undefined;
+  const broad = detectBroadTool(toolName, toolInput, cwd);
+  if (!broad) return undefined;
+  const largeResult = isLargeSearchResult(toolName, payload.tool_response);
+  const reminder = updateWatchState(dataDir, sessionId, cwd, (state) => {
+    if (!state.reminderShown && (state.consecutiveSearchCalls >= REMIND_AFTER_MISSES || largeResult)) {
+      state.reminderShown = true;
+      state.reminderAt = now;
+      return broadReminder(broad, "post", largeResult);
+    }
+    return undefined;
+  });
+  return reminder ? { hookEventName: "PostToolUse", additionalContext: reminder } : undefined;
 }
 
 function disabledContext(): string {
@@ -84,11 +236,264 @@ function promptContext(project: ResolvedProject, dataDir: string | undefined, sy
   return `[code-index] ${parts.join(" ")} Fall back to grep only when the index has no answer.`;
 }
 
+function isIndexTool(toolName: string): boolean {
+  const base = toolName.startsWith("mcp__") ? toolName.slice(toolName.lastIndexOf("__") + 2) : toolName;
+  return INDEX_TOOL_NAMES.has(base);
+}
+
+function isAgentTool(toolName: string): boolean {
+  return toolName === "Agent" || toolName === "Task";
+}
+
+function withSubagentGuidance(toolInput: unknown): Record<string, unknown> | undefined {
+  const input = asRecord(toolInput);
+  if (!input) return undefined;
+  const prompt = typeof input.prompt === "string" ? input.prompt : "";
+  if (!prompt || prompt.includes(SUBAGENT_GUIDANCE_MARKER)) return undefined;
+  return { ...input, prompt: `${prompt.replace(/\s+$/, "")}\n\n${SUBAGENT_INDEX_GUIDANCE}` };
+}
+
+function detectBroadTool(toolName: string, toolInput: unknown, cwd: string): BroadTool | undefined {
+  if (toolName === "Grep" || toolName === "Glob") {
+    if (!isBroadSearchScope(toolInput, cwd)) return undefined;
+    return { kind: toolName === "Grep" ? "grep" : "glob", label: toolName };
+  }
+  if (toolName === "Explore") return { kind: "explore", label: "Explore" };
+  if (isAgentTool(toolName)) {
+    const input = asRecord(toolInput);
+    const subtype = typeof input?.subagent_type === "string" ? input.subagent_type.trim().toLowerCase() : "";
+    if (subtype === "explore") return { kind: "explore", label: "Explore" };
+  }
+  return undefined;
+}
+
+/** A single-file search is narrow; workspace-wide or directory-wide searches are broad. */
+function isBroadSearchScope(toolInput: unknown, cwd: string): boolean {
+  const input = asRecord(toolInput);
+  if (!input) return true;
+  const rawPath = typeof input.path === "string" ? input.path.trim() : "";
+  if (!rawPath) return true;
+  const absolute = isAbsolutePath(rawPath) ? rawPath : resolve(cwd, rawPath);
+  try {
+    const info = statSync(absolute);
+    if (info.isFile()) return false;
+    if (!info.isDirectory()) return true;
+    const rel = relative(cwd, absolute).split("\\").join("/");
+    if (rel === ".." || rel.startsWith("../")) return false;
+    return !isUnindexedDir(rel);
+  } catch {
+    return !isUnindexedDir(rawPath);
+  }
+}
+
+function isUnindexedDir(pathText: string): boolean {
+  return pathText
+    .split(/[\\/]+/)
+    .filter(Boolean)
+    .some((segment) => UNINDEXED_DIRS.has(segment.toLowerCase()));
+}
+
+function isLargeSearchResult(toolName: string, response: unknown): boolean {
+  if (toolName !== "Grep" && toolName !== "Glob") return false;
+  const record = findResponseRecord(response);
+  if (!record) return false;
+  if (record.truncated === true) return true;
+  const numFiles =
+    typeof record.numFiles === "number" ? record.numFiles : typeof record.fileCount === "number" ? record.fileCount : 0;
+  return numFiles >= LARGE_SEARCH_FILES;
+}
+
+function findResponseRecord(value: unknown): Record<string, unknown> | undefined {
+  const record = asRecord(value);
+  if (!record) return undefined;
+  if ("numFiles" in record || "truncated" in record || "fileCount" in record) return record;
+  for (const key of ["output", "result", "response"]) {
+    const nested = asRecord(record[key]);
+    if (nested) return findResponseRecord(nested);
+  }
+  return undefined;
+}
+
+function broadReminder(broad: BroadTool, phase: "pre" | "post", largeResult: boolean): string {
+  const what = broad.kind === "explore" ? "Explore dispatch" : `${broad.label} search`;
+  const intro =
+    phase === "post"
+      ? `[code-index] That broad ${what}${largeResult ? " touched many files" : ""} ran without using the workspace index in this session.`
+      : `[code-index] You are about to run a broad ${what} without using the workspace index in this session.`;
+  return (
+    `${intro} Prefer the code-index tools first: search_symbol / get_symbol_at for definitions, find_references for usages, ` +
+    "analyze_calls for call chains, search_docs for Markdown/plain-text documentation, search_file for git-aware filename globs. " +
+    'Results carry an `index` block (partial/stale). Fall back to grep/Read only when the index cannot answer (locals, string literals, unsupported files) or tools return state "disabled".'
+  );
+}
+
+function readSessionId(payload: Record<string, unknown>, env: NodeJS.ProcessEnv, cwd: string): string {
+  const fromPayload = typeof payload.session_id === "string" ? payload.session_id.trim() : "";
+  const fromEnv = (env.ZCODE_SESSION_ID ?? env.CLAUDE_SESSION_ID ?? "").trim();
+  return fromPayload || fromEnv || `cwd:${projectKey(cwd)}`;
+}
+
+function stateFilePath(dataDir: string, sessionId: string): string {
+  const safe = sessionId.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 48);
+  const hash = createHash("sha256").update(sessionId).digest("hex").slice(0, 12);
+  return join(dataDir, STATE_DIR, `${safe || "session"}-${hash}.json`);
+}
+
+function defaultWatchState(sessionId: string, cwd: string): ToolWatchState {
+  return {
+    version: 1,
+    sessionId,
+    cwd,
+    updatedAt: Date.now(),
+    indexCalls: 0,
+    lastIndexAt: null,
+    consecutiveSearchCalls: 0,
+    reminderShown: false,
+    reminderAt: null,
+  };
+}
+
+function readWatchState(path: string, sessionId: string, cwd: string): ToolWatchState {
+  const base = defaultWatchState(sessionId, cwd);
+  try {
+    const record = asRecord(JSON.parse(readFileSync(path, "utf8")) as unknown);
+    if (!record) return base;
+    return {
+      ...base,
+      indexCalls: isFiniteNumber(record.indexCalls) ? record.indexCalls : 0,
+      lastIndexAt: isFiniteNumber(record.lastIndexAt) ? record.lastIndexAt : null,
+      ...(typeof record.lastIndexToolUseId === "string" ? { lastIndexToolUseId: record.lastIndexToolUseId } : {}),
+      consecutiveSearchCalls: isFiniteNumber(record.consecutiveSearchCalls) ? record.consecutiveSearchCalls : 0,
+      reminderShown: record.reminderShown === true,
+      reminderAt: isFiniteNumber(record.reminderAt) ? record.reminderAt : null,
+      ...(typeof record.lastBroadToolUseId === "string" ? { lastBroadToolUseId: record.lastBroadToolUseId } : {}),
+      ...(isFiniteNumber(record.lastBroadAt) ? { lastBroadAt: record.lastBroadAt } : {}),
+    };
+  } catch {
+    return base;
+  }
+}
+
+function updateWatchState<T>(
+  dataDir: string,
+  sessionId: string,
+  cwd: string,
+  mutate: (state: ToolWatchState) => T,
+): T | undefined {
+  const path = stateFilePath(dataDir, sessionId);
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+  } catch {
+    return undefined;
+  }
+  const release = acquireLock(`${path}.lock`);
+  if (!release) return undefined;
+  try {
+    const created = !existsSync(path);
+    const state = readWatchState(path, sessionId, cwd);
+    state.sessionId = sessionId;
+    state.cwd = cwd;
+    const result = mutate(state);
+    state.updatedAt = Date.now();
+    try {
+      writeFileAtomicSync(path, `${JSON.stringify(state)}\n`);
+    } catch {
+      // State persistence is best-effort; do not lose a reminder because the cache could not be written.
+    }
+    if (created) pruneOldStates(dirname(path));
+    return result;
+  } finally {
+    release();
+  }
+}
+
+function clearWatchCounters(dataDir: string, sessionId: string, cwd: string): void {
+  const path = stateFilePath(dataDir, sessionId);
+  if (!existsSync(path)) return;
+  updateWatchState(dataDir, sessionId, cwd, (state) => {
+    state.consecutiveSearchCalls = 0;
+    state.reminderShown = false;
+    state.lastBroadToolUseId = undefined;
+  });
+}
+
+function acquireLock(lockPath: string): (() => void) | undefined {
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      const fd = openSync(lockPath, "wx");
+      closeSync(fd);
+      return () => {
+        try {
+          unlinkSync(lockPath);
+        } catch {
+          // Another process may have cleaned up a stale lock.
+        }
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") return undefined;
+      try {
+        if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) {
+          unlinkSync(lockPath);
+          continue;
+        }
+      } catch {
+        // Lock vanished or cannot be inspected; retry until the deadline.
+      }
+      if (Date.now() >= deadline) return undefined;
+      sleepSync(10);
+    }
+  }
+}
+
+function pruneOldStates(dir: string): void {
+  try {
+    const cutoff = Date.now() - STATE_TTL_MS;
+    for (const entry of readdirSync(dir)) {
+      if (!entry.endsWith(".json")) continue;
+      const full = join(dir, entry);
+      try {
+        if (statSync(full).mtimeMs < cutoff) rmSync(full, { force: true });
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
+  } catch {
+    // Best-effort cleanup.
+  }
+}
+
+function sleepSync(ms: number): void {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const until = Date.now() + ms;
+    while (Date.now() < until) {
+      // busy wait fallback
+    }
+  }
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isAbsolutePath(path: string): boolean {
+  return isAbsolute(path) || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
 async function readJson(stdin: NodeJS.ReadableStream): Promise<Record<string, unknown> | undefined> {
   const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of stdin) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-    if (chunks.reduce((sum, buffer) => sum + buffer.length, 0) > 1_048_576) break;
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    chunks.push(buffer);
+    total += buffer.length;
+    if (total > MAX_HOOK_INPUT_BYTES) break;
   }
   const text = Buffer.concat(chunks).toString("utf8").trim();
   if (!text) return undefined;

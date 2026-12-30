@@ -31,6 +31,7 @@ license: MIT
 6. 代码索引只覆盖声明级元素：参数、函数内局部变量、字符串字面量不在索引里，这类问题用 grep。文档内容按章节整段索引，标题与正文都可被 `search_docs` 命中。
 7. 结果里的路径：单源文件夹项目相对主源文件夹（见 `index.projectRoot`，与旧版一致）；多源文件夹项目的路径为绝对路径，`index.roots`（或 `index_status.roots`）列出全部源文件夹。`file` 参数可直接传结果中的路径，也接受 `<源文件夹名>/<相对路径>`；`paths` 过滤可用相对路径（应用于每个源文件夹）、`<源文件夹名>/...` 或绝对路径。
 8. 如果任何索引工具返回 `disabled: true` 或 `state: "disabled"`，说明用户已在该项目关闭索引：本会话不要再调用索引工具，改用常规的 grep / 文件搜索 / Read / Explore。
+9. 大范围 `Grep` / `Glob` / `Explore` 前先考虑索引工具；hooks 会在连续未使用索引时注入提醒（同一连续段只提醒一次），不要忽略。向子智能体派发任务时，派发提示末尾要附上下方固定指引（`PreToolUse` hook 也会自动追加，已有 `[code-index subagent guidance]` 标记时不会重复）。
 
 ## 典型流程
 
@@ -39,3 +40,19 @@ license: MIT
 - **接手大文件**：`get_file_structure` → 只读需要的范围。
 - **查需求 / 设计文档**：`search_docs`（多个关键词/短语）→ 看命中章节的标题路径与行号 → 只 `Read` 需要的段落；需要通览全文结构时先 `get_file_structure`。
 - **给 Explore 子智能体派活前**：先用索引拿到精确的文件与行号，把范围缩小后再派发。
+
+## 子智能体派发模板
+
+派发子智能体（尤其是 Explore / general-purpose）时，把下面这段固定指引放在任务提示末尾（`PreToolUse` hook 也会自动追加）：
+
+```text
+[code-index subagent guidance]
+This workspace has a code-index MCP server. Before broad grep/Explore, use it for symbol, reference, call-chain and documentation questions:
+- search_symbol / get_symbol_at: find definitions and resolve names
+- get_file_structure: outline a file (or document headings) before reading
+- find_references / analyze_calls: usages and call hierarchy
+- search_docs: keyword/section search in Markdown/plain-text docs
+- search_file: git-aware filename search
+- index_status: check progress; every result has an `index` block (partial/stale)
+Fall back to grep/Read only when the index cannot answer (locals, string literals, unsupported files) or a tool returns state "disabled". Verify key conclusions with Read.
+```

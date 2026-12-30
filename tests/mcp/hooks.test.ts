@@ -1,0 +1,181 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { setProjectEnabledByKey } from "../../src/config/project-settings.js";
+import { runHook, SUBAGENT_GUIDANCE_MARKER } from "../../src/mcp/hooks.js";
+import { clearZcodeProjectsCache } from "../../src/projects/zcode-projects.js";
+import { normalizeRoot, projectKey } from "../../src/util/paths.js";
+
+async function write(root: string, relativePath: string, content: string): Promise<void> {
+  await mkdir(dirname(join(root, relativePath)), { recursive: true });
+  await writeFile(join(root, relativePath), content, "utf8");
+}
+
+function parseHookOutput(output: string): Record<string, unknown> | undefined {
+  const text = output.trim();
+  if (!text) return undefined;
+  return JSON.parse(text) as Record<string, unknown>;
+}
+
+describe("PreToolUse / PostToolUse hooks", () => {
+  let project: string;
+  let dataDir: string;
+
+  async function hook(kind: "pre-tool" | "post-tool", payload: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
+    const input = Readable.from([JSON.stringify({ cwd: project, ...payload })]);
+    let output = "";
+    const stdout = {
+      write(chunk: string | Uint8Array) {
+        output += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+        return true;
+      },
+    };
+    await runHook(kind, { stdin: input as unknown as NodeJS.ReadableStream, stdout: stdout as unknown as NodeJS.WritableStream }, { ...process.env, ZCODE_PLUGIN_DATA: dataDir });
+    return parseHookOutput(output);
+  }
+
+  function hookSpecific(output: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+    return output?.hookSpecificOutput as Record<string, unknown> | undefined;
+  }
+
+  beforeEach(async () => {
+    project = normalizeRoot(await mkdtemp(join(tmpdir(), "zcode-code-index-hooks-")));
+    dataDir = await mkdtemp(join(tmpdir(), "zcode-code-index-hooks-data-"));
+    await write(project, "src/a.ts", "export function alpha() { return 1; }\n");
+  });
+
+  afterEach(async () => {
+    clearZcodeProjectsCache();
+    await rm(project, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  it("appends fixed index guidance to subagent dispatch prompts exactly once", async () => {
+    const session = "sess-agent-guidance";
+    const output = await hook("pre-tool", {
+      session_id: session,
+      tool_name: "Agent",
+      tool_use_id: "call-1",
+      tool_input: { description: "find alpha", prompt: "Find where alpha is defined.", subagent_type: "general-purpose" },
+    });
+    const specific = hookSpecific(output);
+    expect(specific?.hookEventName).toBe("PreToolUse");
+    const updated = specific?.updatedInput as Record<string, unknown>;
+    expect(updated.description).toBe("find alpha");
+    expect(updated.subagent_type).toBe("general-purpose");
+    expect(updated.prompt).toMatch(/^Find where alpha is defined\./);
+    expect(updated.prompt).toContain(SUBAGENT_GUIDANCE_MARKER);
+    expect(updated.prompt).toContain("search_symbol");
+    expect(updated.prompt).toContain("search_docs");
+
+    // A prompt that already carries the marker is left alone.
+    const again = await hook("pre-tool", {
+      session_id: session,
+      tool_name: "Agent",
+      tool_use_id: "call-2",
+      tool_input: { description: "again", prompt: updated.prompt, subagent_type: "general-purpose" },
+    });
+    expect(hookSpecific(again)).toBeUndefined();
+  });
+
+  it("reminds once after consecutive broad Grep calls without index use, then resets on index use", async () => {
+    const session = "sess-broad-grep";
+    const first = await hook("pre-tool", { session_id: session, tool_name: "Grep", tool_use_id: "g1", tool_input: { pattern: "alpha" } });
+    expect(hookSpecific(first)).toBeUndefined();
+
+    const second = await hook("pre-tool", { session_id: session, tool_name: "Grep", tool_use_id: "g2", tool_input: { pattern: "alpha" } });
+    const reminded = hookSpecific(second);
+    expect(reminded?.hookEventName).toBe("PreToolUse");
+    expect(reminded?.additionalContext).toMatch(/broad Grep search/);
+    expect(reminded?.additionalContext).toContain("search_symbol");
+
+    // Still the same streak: no repeated reminder.
+    const third = await hook("pre-tool", { session_id: session, tool_name: "Grep", tool_use_id: "g3", tool_input: { pattern: "alpha" } });
+    expect(hookSpecific(third)).toBeUndefined();
+
+    // Using any code-index tool resets the streak.
+    const indexCall = await hook("pre-tool", {
+      session_id: session,
+      tool_name: "mcp__code-index__search_symbol",
+      tool_use_id: "i1",
+      tool_input: { query: "alpha" },
+    });
+    expect(hookSpecific(indexCall)).toBeUndefined();
+    const afterReset = await hook("pre-tool", { session_id: session, tool_name: "Glob", tool_use_id: "b1", tool_input: { pattern: "**/*.ts" } });
+    expect(hookSpecific(afterReset)).toBeUndefined();
+    const remindedAgain = await hook("pre-tool", { session_id: session, tool_name: "Glob", tool_use_id: "b2", tool_input: { pattern: "**/*.ts" } });
+    expect(hookSpecific(remindedAgain)?.additionalContext).toMatch(/broad Glob search/);
+  });
+
+  it("reminds from PostToolUse when a broad search returns many files", async () => {
+    const session = "sess-post-large";
+    const pre = await hook("pre-tool", { session_id: session, tool_name: "Grep", tool_use_id: "g1", tool_input: { pattern: "alpha" } });
+    expect(hookSpecific(pre)).toBeUndefined();
+    const post = await hook("post-tool", {
+      session_id: session,
+      tool_name: "Grep",
+      tool_use_id: "g1",
+      tool_input: { pattern: "alpha" },
+      tool_response: { numFiles: 12, truncated: false, filenames: [] },
+    });
+    const specific = hookSpecific(post);
+    expect(specific?.hookEventName).toBe("PostToolUse");
+    expect(specific?.additionalContext).toMatch(/touched many files/);
+    expect(specific?.additionalContext).toContain("find_references");
+
+    // The reminder was already shown for this streak.
+    const next = await hook("pre-tool", { session_id: session, tool_name: "Grep", tool_use_id: "g2", tool_input: { pattern: "alpha" } });
+    expect(hookSpecific(next)).toBeUndefined();
+  });
+
+  it("keeps narrow single-file searches out of the broad-search stats", async () => {
+    const session = "sess-narrow";
+    const file = join(project, "src/a.ts");
+    for (const id of ["g1", "g2", "g3"]) {
+      const output = await hook("pre-tool", { session_id: session, tool_name: "Grep", tool_use_id: id, tool_input: { pattern: "alpha", path: file } });
+      expect(hookSpecific(output)).toBeUndefined();
+    }
+    const post = await hook("post-tool", {
+      session_id: session,
+      tool_name: "Grep",
+      tool_use_id: "g3",
+      tool_input: { pattern: "alpha", path: file },
+      tool_response: { numFiles: 1, truncated: false, filenames: [file] },
+    });
+    expect(hookSpecific(post)).toBeUndefined();
+  });
+
+  it("covers Explore subagent dispatches and stays silent while the project is disabled", async () => {
+    const session = "sess-explore";
+    const first = await hook("pre-tool", {
+      session_id: session,
+      tool_name: "Agent",
+      tool_use_id: "e1",
+      tool_input: { description: "explore", prompt: "Find alpha.", subagent_type: "Explore" },
+    });
+    const firstSpecific = hookSpecific(first);
+    expect((firstSpecific?.updatedInput as Record<string, unknown> | undefined)?.prompt).toContain(SUBAGENT_GUIDANCE_MARKER);
+    expect(firstSpecific?.additionalContext).toBeUndefined();
+
+    const second = await hook("pre-tool", {
+      session_id: session,
+      tool_name: "Task",
+      tool_use_id: "e2",
+      tool_input: { description: "explore more", prompt: "Find beta.", subagent_type: "Explore" },
+    });
+    expect(hookSpecific(second)?.additionalContext).toMatch(/broad Explore dispatch/);
+
+    setProjectEnabledByKey(dataDir, projectKey(project), false);
+    const disabledAgent = await hook("pre-tool", {
+      session_id: "sess-disabled",
+      tool_name: "Agent",
+      tool_use_id: "e3",
+      tool_input: { description: "explore", prompt: "Find alpha.", subagent_type: "Explore" },
+    });
+    expect(hookSpecific(disabledAgent)).toBeUndefined();
+    const disabledGrep = await hook("pre-tool", { session_id: "sess-disabled", tool_name: "Grep", tool_use_id: "g1", tool_input: { pattern: "alpha" } });
+    expect(hookSpecific(disabledGrep)).toBeUndefined();
+  });
+});

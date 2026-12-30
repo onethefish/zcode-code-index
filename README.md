@@ -20,6 +20,7 @@ ZCode 插件：为 ZCode 项目维护一份**持久的代码与文档索引**（
 
 - MCP server `code-index` 随会话启动（`alwaysLoad`，不经过 ToolSearch 延迟加载）。
 - `SessionStart` hook 告知模型索引是否可用 / 是否仍在建立；`UserPromptSubmit` hook 在问题命中“调用链 / 引用 / 定义在哪”等关键词时追加提示。
+- `PreToolUse` / `PostToolUse` hook：每次派发 `Agent`/`Task` 子代理时，自动在子代理提示末尾追加固定的 code-index 工具指引（已有 `[code-index subagent guidance]` 标记时不重复）；按会话统计索引工具使用情况，连续用大范围 `Grep`/`Glob`/`Explore` 而未使用索引时注入一次提醒（同一连续段不重复，使用索引工具后重置）；`PostToolUse` 在搜索命中大量文件（≥ 10 个文件或结果被截断）时补发提醒。
 - skill `code-index` 说明工具选择与规则。
 - 左侧主导航「索引管理」与右侧边栏启动器（或命令 `open-index-manager`）打开索引管理面板（ZCode 扩展视图）。
 
@@ -91,7 +92,7 @@ ZCode 会话启动
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm test` | vitest（提取器、流水线、worker 池、工具层） |
 | `npm run build` | esbuild 打包 MCP server、worker 与扩展入口，复制语法 WASM 与面板页面，组装 `plugins/zcode-code-index/` |
-| `npm run smoke` | 对构建产物做端到端冒烟（stdio JSON-RPC、真实 worker、重启复用、按项目禁用开关、hook 两种模式） |
+| `npm run smoke` | 对构建产物做端到端冒烟（stdio JSON-RPC、真实 worker、重启复用、按项目禁用开关、Session/UserPrompt/PreToolUse/PostToolUse 四类 hook） |
 | `npm run bench -- <projectDir> [--keep]` | 对真实仓库计时冷启动与查询；`BENCH_QUERIES` 可传 JSON 查询列表 |
 | `npm run verify` | typecheck + test + build |
 

@@ -1,0 +1,15 @@
+#!/bin/sh
+# PreToolUse: appends the fixed code-index guidance to subagent dispatch prompts,
+# tracks per-session index usage, and reminds once when broad Grep/Glob/Explore is
+# used without the index. Node does the work; without Node this stays silent.
+root=${CLAUDE_PLUGIN_ROOT:-${ZCODE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd)}}
+case "$root" in
+  *\\*) command -v cygpath >/dev/null 2>&1 && root=$(cygpath -u "$root") ;;
+esac
+server="$root/mcp-server.mjs"
+[ -r "$server" ] || exit 0
+
+if command -v node >/dev/null 2>&1; then
+  node "$server" hook pre-tool 2>/dev/null && exit 0
+fi
+exit 0

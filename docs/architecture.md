@@ -44,6 +44,7 @@ src/util           路径、日志、原子写
 | 延迟删除请求 | `<dataDir>/projects/<key>/control.json` | 面板写；MCP 进程在维护轮询中关闭自身句柄后删除索引文件并清除请求 |
 | 管理任务进度 | `IndexAdminService.jobs`（扩展进程内存） | 面板轮询 `list_projects` 读取；任务结束保留最近结果 |
 | 管理面板统计缓存 | `<dataDir>/projects/<key>/summary.json` | `IndexPipeline` 在扫描 / 索引（节流）/ 结束 / 关闭时写入；记录 `index.sqlite` 与 WAL 的 size/mtime 签名；`IndexAdminService` 只读它，不打开索引库；缓存缺失且库较大时由 `summary-worker.mjs` 后台计算并回写 |
+| 预工具 hook 会话统计 | `<dataDir>/hook-state/<session>.json` | `PreToolUse` 写入本会话索引工具调用次数、连续未使用索引的大范围搜索次数、当前连续段是否已提醒；`PostToolUse` 读取后按需补发提醒；7 天过期清理 |
 
 ## 事件顺序
 
@@ -123,7 +124,12 @@ indexing (runIndexing)
 - skill `code-index`：工具选择表、规则（先查索引、消歧、partial/stale、confidence 限制、代码仅声明级、文档关键词用 `search_docs`）。
 - `SessionStart`：根据索引库是否存在提示“索引可用 / 正在建立”，并同时指向代码工具与 `search_docs`。
 - `UserPromptSubmit`：问题命中调用链 / 引用 / 定义关键词，或命中文档 / 需求 / PRD / README 等文档关键词时追加 `additionalContext`。
-- hooks 为 POSIX sh：`run-hook.cmd`（cmd/sh 多语言启动器）→ `advise-*` 脚本 → 有 `node` 时调用 `mcp-server.mjs hook …`，否则输出静态提示；任何失败都静默放行（`onError: allow`，退出码 0）。
+- `PreToolUse`（matcher `Grep|Glob|Explore|Agent|Task|mcp__.*code-index.*`）：
+  - 任一个 code-index MCP 工具调用 → 重置本会话连续未使用索引计数与提醒标记；
+  - `Agent` / `Task` 派发 → 通过 `updatedInput` 在子代理 `prompt` 末尾追加固定指引（`[code-index subagent guidance]` 标记，已有不重复），子代理不依赖自身 hook 即可看到指引；该 hook 同时注册在工具事件上，子代理会话中的工具调用（宿主同样触发插件 hook 时）沿用同一套提醒与统计；
+  - 工作区/目录级 `Grep`/`Glob` 或 `Explore` 派发 → 递增连续未使用索引计数（单文件路径及 `node_modules`/`.git`/`dist` 等未索引目录不计），达到 2 次且当前连续段未提醒 → 注入一次 `additionalContext` 提醒；同一连续段不重复，直到再次使用索引工具后重置。
+- `PostToolUse`（matcher `Grep|Glob`）：返回 `numFiles >= 10` 或 `truncated: true` 且当前连续段尚未提醒时补发一次提醒。
+- hooks 为 POSIX sh：`run-hook.cmd`（cmd/sh 多语言启动器）→ `advise-*` 脚本 → 有 `node` 时调用 `mcp-server.mjs hook …`，否则 `advise-session` / `advise-prompt` 输出静态提示、`advise-tool-pre` / `advise-tool-post` 静默；任何失败都静默放行（`onError: allow`，退出码 0）。
 
 ## 与 IntelliJ 的对照
 

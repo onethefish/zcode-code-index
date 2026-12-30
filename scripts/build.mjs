@@ -74,6 +74,8 @@ const staticFiles = [
   ["hooks/run-hook.cmd", "plugin/hooks/run-hook.cmd"],
   ["hooks/advise-session", "plugin/hooks/advise-session"],
   ["hooks/advise-prompt", "plugin/hooks/advise-prompt"],
+  ["hooks/advise-tool-pre", "plugin/hooks/advise-tool-pre"],
+  ["hooks/advise-tool-post", "plugin/hooks/advise-tool-post"],
   ["extension-view-index-manager.js", "plugin/extension-view-index-manager.js"],
   ["skills/code-index/SKILL.md", "plugin/skills/code-index/SKILL.md"],
   ["README.md", "README.md"],

@@ -29,7 +29,8 @@ const VERSION: string = typeof __PLUGIN_VERSION__ === "string" ? __PLUGIN_VERSIO
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args[0] === "hook") {
-    await runHook(args[1] === "prompt" ? "prompt" : "session-start", process);
+    const kind = args[1] === "prompt" ? "prompt" : args[1] === "pre-tool" ? "pre-tool" : args[1] === "post-tool" ? "post-tool" : "session-start";
+    await runHook(kind, process);
     return;
   }
   if (args[0] === "--version") {

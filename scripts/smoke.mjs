@@ -311,6 +311,84 @@ try {
   });
   check(sessionWrapper.code === 0 && JSON.parse(sessionWrapper.out).hookSpecificOutput?.hookEventName === "SessionStart", "sh wrapper advise-session works");
 
+  // PreToolUse / PostToolUse hooks: subagent prompt guidance, session index tracking and broad-search reminders.
+  const agentPreOut = await new Promise((done) => {
+    const p = spawn(process.execPath, [serverPath, "hook", "pre-tool"], { env: hookEnv, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", (c) => (out += String(c)));
+    p.on("close", () => done(out));
+    p.stdin.end(
+      `${JSON.stringify({
+        cwd: project,
+        session_id: "smoke-agent",
+        tool_name: "Agent",
+        tool_use_id: "call-smoke-agent",
+        tool_input: { description: "explore", prompt: "Find alpha.", subagent_type: "Explore" },
+      })}\n`,
+    );
+  });
+  const agentPre = JSON.parse(agentPreOut);
+  check(
+    agentPre.hookSpecificOutput?.hookEventName === "PreToolUse" && /code-index subagent guidance/.test(agentPre.hookSpecificOutput?.updatedInput?.prompt || ""),
+    "hook pre-tool appends subagent guidance",
+  );
+
+  const postOut = await new Promise((done) => {
+    const p = spawn(process.execPath, [serverPath, "hook", "post-tool"], { env: hookEnv, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", (c) => (out += String(c)));
+    p.on("close", () => done(out));
+    p.stdin.end(
+      `${JSON.stringify({
+        cwd: project,
+        session_id: "smoke-post",
+        tool_name: "Grep",
+        tool_use_id: "call-smoke-post",
+        tool_input: { pattern: "Service" },
+        tool_response: { numFiles: 20, truncated: false, filenames: [] },
+      })}\n`,
+    );
+  });
+  const postJson = JSON.parse(postOut);
+  check(
+    postJson.hookSpecificOutput?.hookEventName === "PostToolUse" && /search_symbol/.test(postJson.hookSpecificOutput?.additionalContext || ""),
+    "hook post-tool reminds on broad search result",
+  );
+
+  const preWrapper = await new Promise((done) => {
+    const p = spawn("sh", [join(hooksDir, "advise-tool-pre")], { env: { ...hookEnv, CLAUDE_PLUGIN_ROOT: join(root, "plugins", "zcode-code-index") }, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", (c) => (out += String(c)));
+    p.on("close", (code) => done({ out, code }));
+    p.stdin.end(
+      `${JSON.stringify({
+        cwd: project,
+        session_id: "smoke-pre-wrapper",
+        tool_name: "Agent",
+        tool_use_id: "call-smoke-pre-wrapper",
+        tool_input: { description: "explore", prompt: "Find alpha.", subagent_type: "general-purpose" },
+      })}\n`,
+    );
+  });
+  check(preWrapper.code === 0 && JSON.parse(preWrapper.out).hookSpecificOutput?.hookEventName === "PreToolUse", "sh wrapper advise-tool-pre works");
+  const postWrapper = await new Promise((done) => {
+    const p = spawn("sh", [join(hooksDir, "advise-tool-post")], { env: { ...hookEnv, CLAUDE_PLUGIN_ROOT: join(root, "plugins", "zcode-code-index") }, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", (c) => (out += String(c)));
+    p.on("close", (code) => done({ out, code }));
+    p.stdin.end(
+      `${JSON.stringify({
+        cwd: project,
+        session_id: "smoke-post-wrapper",
+        tool_name: "Glob",
+        tool_use_id: "call-smoke-post-wrapper",
+        tool_input: { pattern: "**/*" },
+        tool_response: { numFiles: 30, truncated: true, filenames: [] },
+      })}\n`,
+    );
+  });
+  check(postWrapper.code === 0 && JSON.parse(postWrapper.out).hookSpecificOutput?.hookEventName === "PostToolUse", "sh wrapper advise-tool-post works");
+
   const log = await readFile(join(dataDir, "logs", "index.log"), "utf8").catch(() => "");
   check(/indexing finished/.test(log), "log file written under ZCODE_PLUGIN_DATA/logs");
 

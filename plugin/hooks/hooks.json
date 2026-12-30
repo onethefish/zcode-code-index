@@ -23,6 +23,32 @@
           }
         ]
       }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Grep|Glob|Explore|Agent|Task|mcp__.*code-index.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" advise-tool-pre || \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" advise-tool-pre",
+            "timeoutMs": 5000,
+            "onError": "allow"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Grep|Glob",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" advise-tool-post || \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" advise-tool-post",
+            "timeoutMs": 5000,
+            "onError": "allow"
+          }
+        ]
+      }
     ]
   }
 }
