@@ -1,20 +1,102 @@
-# zcode-code-index
+<div align="center">
 
-ZCode 项目代码与文档索引插件。用声明、引用、调用关系和源码片段回答“入口在哪”“谁调用它”“业务流程如何执行”。也能在配置、SQL 和前端文件中查找业务词。插件自带 MCP 工具、skill、hooks 和可选的只读探索角色，安装后无需修改全局提示词或个人协作设置。不依赖 IDEA。
+# ZCode Code Index
 
-## 0.7.1
+**在 ZCode 里按声明、引用和调用关系检索代码与文档。**
 
-- `read_symbol` 读不全大型类型时返回成员大纲，定位失败时给出可重试的候选。核实关键方法可加 `includeCalls: true`，一起查看直接下游及调用点。
-- `search_text` 自动限制整数上下文和过大的查询预算。例如传入 `context: 6` 仍会搜索，并报告 `adjusted.context: 5`。
-- 可选角色 `code-index-explorer` 默认简短报告主链和证据。插件自带的技能与 hooks 引导按缺口查询、复用结果，保留用户选择的角色。
-- 沿用 0.7.0 的索引格式 3，升级无需为本次修改重建索引。
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![ZCode Plugin](https://img.shields.io/badge/ZCode-Plugin-2563eb?style=flat-square)](https://github.com/onethefish/zcode-code-index)
 
-### 0.7.0
+给 [ZCode](https://zcode.z.ai) 桌面版用的代码与文档索引插件。用声明、引用、调用关系和源码片段回答“入口在哪”“谁调用它”“业务流程如何执行”。也能在配置、SQL 和前端文件中查找业务词。插件自带 MCP 工具、skill、hooks 和可选的只读探索角色，安装后无需修改全局提示词或个人协作设置。不依赖 IDEA。
 
-- 新增 `read_symbol` 与 `search_text`，分别用于核对一个声明和查找项目文本。
-- 调用树严格计算节点数，每个调用点附置信度。Java 优先沿字段声明类型和可定位的继承关系查找方法。
-- 业务流程问题优先浅查主链。大纲可以仅返回指定类型及必要的父级。
-- 索引格式升级到 3。已启用的项目首次打开旧索引时会自动重建，期间结果可能不完整。项目开关保留。
+简体中文
+
+</div>
+
+## 快速开始
+
+### 你需要准备什么
+
+- **ZCode 桌面版**：需要支持扩展视图的较新版本（扩展插件 API 1.4.0 及以上）。
+- **Node.js 24 或更高版本**：插件不打包 Node 运行时，MCP 服务和 hooks 通过 `node` 启动，并使用 Node 内置的 `node:sqlite`。可在终端执行 `node -v` 检查，低于 v24 时请先升级。
+- **一个 ZCode 项目**：单源文件夹或多源文件夹均可，索引覆盖项目的全部源文件夹。Git 可选：有 Git 时按 `git ls-files`（遵守 `.gitignore`）确定文件集，没有时按内置忽略目录遍历。
+- **不需要安装数据库、Python 或其他服务**：语言语法 WASM 随插件打包，索引是本机 SQLite 文件，不需要额外配置。
+- **网络**：安装和更新插件需要访问 GitHub；插件运行时不联网，索引只写本机数据目录。
+
+### 安装方法
+
+#### 方法一：在 ZCode 插件市场安装（推荐）
+
+1. 打开 ZCode 的 **插件市场 / Plugin Marketplace**。
+2. 点击 **添加 / Add → 添加插件市场 / Add Plugin Marketplace**。
+3. 粘贴本仓库地址：
+
+   ```text
+   https://github.com/onethefish/zcode-code-index
+   ```
+
+4. 点击 **添加 / Add**，添加成功后打开 **个人 / Personal**。
+5. 找到 **zcode-code-index-marketplace** 市场中的 **ZCode 代码索引**（英文显示为 **ZCode Code Index**）。
+6. 点击 **安装 / Install**。
+7. **重新加载扩展**（命令中心搜索「重新加载扩展」）或完全退出并重新打开 ZCode，让扩展视图和 hooks 生效。
+8. 打开 **设置 → 插件 / Settings → Plugins**，确认 **ZCode 代码索引** 已启用且没有诊断错误。
+9. **新建一个会话**（或新任务），使 `code-index` MCP 工具、技能和 hooks 在新会话中生效。
+
+> 如果当前网络无法直接访问 GitHub，可以先克隆或下载本仓库，然后使用下面「添加本地目录」的方法。
+
+#### 方法二：添加本地目录
+
+1. 克隆本仓库或下载 ZIP 并解压：
+
+   ```bash
+   git clone https://github.com/onethefish/zcode-code-index.git
+   ```
+
+2. 打开 ZCode 的 **插件市场 → 添加 → 添加插件市场**。
+3. 粘贴 `zcode-code-index` **项目根目录**的绝对路径（包含 `marketplace.json` 的那一层，不要选 `plugins/zcode-code-index` 子目录），点击添加。
+4. 进入 **个人 → zcode-code-index-marketplace**，找到 **ZCode 代码索引** 并点击 **安装**。
+5. 重新加载扩展或重新打开 ZCode，然后新开会话。
+
+仓库已经包含可直接使用的插件产物 `plugins/zcode-code-index/`，普通安装不需要先执行 `npm install` 或 `npm run build`。
+
+#### 方法三：命令行安装（可选）
+
+已经安装 `zcode` 命令行工具的用户可以执行：
+
+```bash
+zcode plugins marketplace add https://github.com/onethefish/zcode-code-index --scope user
+zcode plugins install zcode-code-index@zcode-code-index-marketplace --scope user
+```
+
+安装后重新加载扩展或重启 ZCode，并新开会话。
+
+#### 从源码构建（开发或本地修改）
+
+仓库已提交打包好的 `plugins/zcode-code-index/`。修改源码后执行：
+
+```bash
+npm ci
+npm run verify
+```
+
+`npm run verify` 依次执行 typecheck、test、build 和 smoke，并重新组装 `plugins/zcode-code-index/`。构建完成后按「方法二」或「方法三」重新安装或更新插件，重新加载扩展或重启 ZCode。
+
+### 确认安装成功
+
+- 左侧主导航出现 **索引管理**，点击后在右侧面板打开索引管理视图。
+- 也可以从右侧边栏启动器打开，或在命令面板执行 **打开索引管理**（命令 `open-index-manager`）。
+- 索引管理面板列出 ZCode 项目（及其全部源文件夹）与索引状态，包括已索引文件数、待处理、失败、符号数、引用数、文档章节数、占用空间和最近更新时间。
+- 在 **设置 → 插件** 中可以看到 **ZCode 代码索引** 已启用且没有诊断错误；`code-index` 的 MCP server 配置了 `alwaysLoad`。
+- 在任务里提问「某个符号在哪定义」或「谁调用了这个方法」，Agent 应调用 `search_symbol`、`find_references` 等索引工具；新会话启动时 `SessionStart` 也会提示当前项目的索引状态。
+- 若插件列表提示版本不兼容，请先把 ZCode 更新到支持扩展插件 API 1.4.0 及以上的版本，再重新加载扩展或重启。
+
+### 第一次使用
+
+1. **打开项目并等待索引**：在 ZCode 中打开项目，首次调用索引工具时会自动建立索引（也可以先在「索引管理」中点击「更新索引」提前建好）。首次索引大仓库需要几十秒到几分钟，期间查询返回部分结果并带 `index.partial: true`；可用 `index_status` 或索引管理面板查看进度。
+2. **查看与调整索引**：打开 **索引管理** 查看每个项目的全部源文件夹、索引状态与占用空间；可以按项目开关、点「更新索引」增量补齐变化文件、点「删除索引」清除后重建（详见下文「索引管理」）。
+3. **让 Agent 查询代码**：直接用自然语言提问，例如“直播审核是如何执行的”“`execute` 在哪定义”“谁调用了这个方法”；Agent 会按需使用 `search_symbol`、`read_symbol`、`search_text`、`analyze_calls` 等 10 个索引工具。插件自带的 `code-index` 技能和 hooks 会引导先查索引、复用已有证据。
+4. **委派只读探索角色（可选）**：需要按范围调查调用链或业务流程时，派发 `code-index-explorer` 子智能体（`Agent` 工具的 `subagent_type` 可传 `zcode-code-index:code-index-explorer` 或裸名 `code-index-explorer`）。
+5. **按需关闭或清理**：在索引管理关闭项目开关后，索引工具返回 `disabled: true` / `state: "disabled"`，hooks 不再提示查索引，MCP 进程约 2 秒内释放写锁；重新开启后按需增量补齐，已有索引数据保留复用，无需重启 ZCode。
 
 ## 覆盖范围
 
@@ -22,14 +104,6 @@ ZCode 项目代码与文档索引插件。用声明、引用、调用关系和�
 - 解析：tree-sitter（Java、Kotlin、TypeScript / TSX / JavaScript、Python、Go）；文档直接按文本解析（Markdown `.md` / `.markdown` / `.mdx` 按 ATX 标题切分章节，纯文本 `.txt` 整文件作一节）。
 - 存储：Node 内置 `node:sqlite`，按项目落盘在 `~/.zcode/cli/plugins/data/zcode-code-index/`，跨会话复用、增量更新。
 - 架构参照 IntelliJ 文件索引的思路：可索引文件集 → 每文件 stamp（size/mtime/hash）→ 只处理脏文件 → 查询前先补齐（catch-up）。
-
-## 安装与使用
-
-需要 Node.js 24 或更高版本。仓库自带已打包目录 `plugins/zcode-code-index/`。在 ZCode 插件市场添加包含 `marketplace.json` 的仓库根目录，在 Personal 下安装 `zcode-code-index` 并新开会话。从源码构建时先运行 `npm ci` 和 `npm run verify`。
-
-- MCP server `code-index` 配置了 `alwaysLoad`。左侧主导航、右侧边栏启动器或命令 `open-index-manager` 可打开「索引管理」。
-- `SessionStart` 提示索引状态。`UserPromptSubmit` 识别定义、引用、调用链、文档和业务流程问题，例如“请帮我看看直播审核是如何执行的”。单独要求“执行 npm test”不会触发流程提示。
-- 连续两次大范围 Grep、Glob 或 Explore 未使用索引，或搜索结果涉及至少 10 个文件、发生截断时，hooks 最多提醒一次。调用任一索引工具会重置提醒。已使用索引后的 Explore 派发不计入连续次数。
 
 ## 索引管理（按项目开关，支持多源文件夹）
 
@@ -46,6 +120,12 @@ ZCode 项目代码与文档索引插件。用声明、引用、调用关系和�
 - **删除索引**：关闭该项目的开关并删除该项目索引目录（`projects/<主源文件夹哈希>/index.sqlite*` 与 `index.lock`）。若某个会话仍持有数据库句柄（Windows 上无法直接删除），则写入同目录 `control.json`，对应 MCP 进程关闭自身句柄后完成删除；会话内下次调用时保持关闭状态，不会立刻重建。删除后保留项目项，重新打开开关并点「更新索引」即可重建。
 - **多源文件夹索引与路径**：项目只有一个源文件夹时，工具返回的路径仍相对主源文件夹（与旧版一致）；项目有多个源文件夹时，所有文件路径以绝对路径形式存储与返回，结果里的 `index.roots` / `index_status.roots` 列出全部源文件夹。`file` 参数支持绝对路径，或 `<源文件夹名>/<相对路径>`；`paths` 过滤支持相对路径（应用到每个源文件夹）、`<源文件夹名>/...` 或绝对路径。
 - **数据文件**：索引落在 `<dataDir>/projects/<key>/`（key = 主源文件夹路径哈希，含 `index.sqlite*` 与统计缓存 `summary.json`）；`<dataDir>/projects.jsonl` 记录最近打开过的文件夹；`<dataDir>/settings.json` 保存项目/文件夹开关；`<dataDir>/logs/index.log` 记录 MCP 与扩展面板的日志。`<dataDir>` 是 ZCode 提供给插件的 `ZCODE_PLUGIN_DATA`，与扩展入口的 `ctx.extension.dataPath` 相同。
+
+## 提示与 hooks
+
+- `SessionStart` 提示索引状态。`UserPromptSubmit` 识别定义、引用、调用链、文档和业务流程问题，例如“请帮我看看直播审核是如何执行的”。单独要求“执行 npm test”不会触发流程提示。
+- 连续两次大范围 Grep、Glob 或 Explore 未使用索引，或搜索结果涉及至少 10 个文件、发生截断时，hooks 最多提醒一次。调用任一索引工具会重置提醒。已使用索引后的 Explore 派发不计入连续次数。
+- Windows 下 hooks 通过 `run-hook.cmd` 查找 PATH 或常见安装目录中的 Git Bash（`bash.exe`）执行；没有 bash 时静默退出，不阻塞会话，也不影响 MCP 工具。
 
 ## 工具
 
@@ -134,6 +214,85 @@ ZCode 会话启动
 - `read_symbol` 和 `search_text` 共用最近扫描的文件清单和单文件 2,500,000 字节上限。Git 通过 `ls-files` 列出已跟踪及未被忽略的未跟踪文件，非 Git 或 Git 不可用时按内置忽略目录遍历。新建文件或忽略规则变化可能要等下一轮扫描。拒绝越界路径，跳过链接重定向、非普通文件、二进制及无效 UTF-8。
 - 首次打开大仓库需要几十秒到几分钟（ZCode 仓库 9.5k 文件约 15 s），期间查询返回部分结果。
 - TypeScript 编译器精确解析（Phase 2）尚未实现。
+
+## 常见问题
+
+**插件市场里添加后找不到插件，或安装失败？**
+确认粘贴的是仓库地址 `https://github.com/onethefish/zcode-code-index`；如果使用本地目录，确认选中的是包含 `marketplace.json` 的项目根目录，而不是 `plugins/zcode-code-index` 子目录。添加后刷新市场，再进入「个人」安装；如果提示不兼容，请先更新 ZCode 到支持扩展插件 API 1.4.0 及以上的版本。
+
+**安装后左侧没有「索引管理」，或点击后打不开？**
+先执行 **重新加载扩展**，或完全退出并重新打开 ZCode。索引管理面板是 ZCode 扩展视图，仅在 **ZCode 桌面版本地工作区** 中显示；Web、手机远控和远程工作区不显示扩展视图，但 MCP 工具与 hooks 仍可在加载插件 MCP 的会话中使用。
+
+**索引工具不可用，或 MCP server `code-index` 启动失败？**
+先确认本机 `node -v` 为 v24 或更高版本（插件依赖 Node 内置的 `node:sqlite`）。如果 ZCode 的受限运行环境没有传入自建 Node 路径，请把 Node 安装目录加入系统 `PATH` 后完全重启 ZCode。
+
+**Agent 为什么没有调用索引工具？**
+安装或更新插件后，请 **新建一个会话**（旧会话可能保留旧的工具目录），并确认插件在 **设置 → 插件** 中已启用，MCP server `code-index` 连接正常。也可以先在任务里明确说「调用 code-index 工具查看当前索引状态」或「搜索符号 xxx」。如果工具列表为空，检查 ZCode 的 MCP 状态并重新加载扩展。
+
+**Windows 上看不到 hooks 提示？**
+hooks 脚本是 POSIX sh，Windows 下由 `run-hook.cmd` 查找 Git Bash（PATH 或常见安装目录中的 `bash.exe`）执行。没有 Git Bash 时 hooks 静默退出、不阻塞会话，MCP 工具不受影响；安装 Git for Windows 后重启 ZCode 即可。
+
+**刚打开项目时查询不完整或没有结果？**
+首次索引大仓库需要几十秒到几分钟，期间结果会带 `index.partial: true`，可调用 `index_status` 或打开索引管理查看进度，等索引完成后再查询。未命中不能证明不存在，可结合 `index.partial` / `index.stale` 判断覆盖范围。
+
+**索引管理一直显示「正在后台统计索引数据…」或很久没更新？**
+面板只读取轻量统计缓存 `summary.json`；缓存缺失的大型索引由后台 worker（`summary-worker.mjs`）统计并回写，完成后会自动更新显示。如果长时间没有变化，可以检查 `<dataDir>/logs/index.log`，并确认没有多个会话同时写同一个项目（多会话共享文件锁，只有一个进程实际写库，其余显示等待）。
+
+**工具返回 `disabled: true` / `state: "disabled"`？**
+表示该项目在索引管理中被关闭。打开索引管理重新开启该项目的开关即可，无需重启 ZCode；下次工具调用会惰性打开索引并按需增量补齐，已有索引数据保留复用。
+
+**为什么多源文件夹项目返回的是绝对路径？**
+项目有多个源文件夹时，所有文件路径以绝对路径形式存储与返回，结果里的 `index.roots` / `index_status.roots` 列出全部源文件夹；`file` 参数支持绝对路径或 `<源文件夹名>/<相对路径>`。单源文件夹项目沿用相对路径。
+
+**如何彻底删除索引数据？**
+在索引管理中对项目点「删除索引」，会同时关闭开关并删除该项目索引目录；若某个会话仍持有数据库句柄，会写入 `control.json`，待对应 MCP 进程关闭句柄后完成删除。也可以禁用或卸载插件后手动删除插件数据目录（默认 `~/.zcode/cli/plugins/data/zcode-code-index/`）；卸载插件不会自动删除个人数据。
+
+## 更新与卸载
+
+### 更新插件
+
+1. 在 ZCode **插件市场 → 市场源** 中刷新 `zcode-code-index-marketplace`。
+2. 回到 **个人 → zcode-code-index-marketplace → ZCode 代码索引**，点击 **更新 / Update**（或重新安装）。
+3. 重新加载扩展或重启 ZCode，然后新开会话，使新的扩展视图、MCP 工具和技能生效。
+
+使用命令行时等价于：
+
+```bash
+zcode plugins marketplace update zcode-code-index-marketplace
+zcode plugins install zcode-code-index@zcode-code-index-marketplace --scope user
+```
+
+当前索引格式为 3，0.7.0 与 0.7.1 共用该格式，升级无需重建索引。如果未来索引格式升级，已启用的项目首次打开旧索引时会自动重建，期间结果可能不完整，项目开关保留。
+
+### 卸载插件
+
+1. 打开 **设置 → 插件**，找到 **ZCode 代码索引** 并卸载（或禁用）。
+2. 重新加载扩展或重启 ZCode。
+3. 如需同时删除索引数据、日志和项目开关记录，按需清理插件数据目录 `~/.zcode/cli/plugins/data/zcode-code-index/`（卸载插件不会自动删除个人数据）。
+
+## 平台与使用边界
+
+- **桌面本地工作区**：索引管理面板作为扩展视图运行在 ZCode Desktop 的插件沙箱中，仅桌面本地工作区支持。
+- **Web / 手机远控 / 远程工作区**：不显示扩展视图；MCP 工具和 hooks 由插件运行时启动，在加载插件 MCP 的会话中可用。
+- **数据与隐私**：插件运行时不联网；索引库、统计缓存和日志只写入本机插件数据目录，不会上传代码或查询内容。
+- **只读扫描**：索引只读取项目源文件夹中的文件（遵守 `.gitignore`），不会修改项目文件。
+- **权限与开关**：索引按项目开关（默认开启），可随时在索引管理关闭；关闭后工具返回 disabled，hooks 停止提示。
+
+## 版本更新
+
+### 0.7.1
+
+- `read_symbol` 读不全大型类型时返回成员大纲，定位失败时给出可重试的候选。核实关键方法可加 `includeCalls: true`，一起查看直接下游及调用点。
+- `search_text` 自动限制整数上下文和过大的查询预算。例如传入 `context: 6` 仍会搜索，并报告 `adjusted.context: 5`。
+- 可选角色 `code-index-explorer` 默认简短报告主链和证据。插件自带的技能与 hooks 引导按缺口查询、复用结果，保留用户选择的角色。
+- 沿用 0.7.0 的索引格式 3，升级无需为本次修改重建索引。
+
+### 0.7.0
+
+- 新增 `read_symbol` 与 `search_text`，分别用于核对一个声明和查找项目文本。
+- 调用树严格计算节点数，每个调用点附置信度。Java 优先沿字段声明类型和可定位的继承关系查找方法。
+- 业务流程问题优先浅查主链。大纲可以仅返回指定类型及必要的父级。
+- 索引格式升级到 3。已启用的项目首次打开旧索引时会自动重建，期间结果可能不完整。项目开关保留。
 
 ## 开发
 
