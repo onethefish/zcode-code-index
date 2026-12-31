@@ -101,7 +101,7 @@ npm run verify
 ## 覆盖范围
 
 - 一个 ZCode 项目可以有**多个源文件夹**（见 ZCode「编辑项目」）；索引覆盖项目的全部源文件夹，开关、更新、删除均以项目为单位。
-- 解析：tree-sitter（Java、Kotlin、TypeScript / TSX / JavaScript、Python、Go）；文档直接按文本解析（Markdown `.md` / `.markdown` / `.mdx` 按 ATX 标题切分章节，纯文本 `.txt` 整文件作一节）。
+- 解析：tree-sitter（Java、Kotlin、TypeScript / TSX / JavaScript、Vue SFC、Python、Go）；文档直接按文本解析（Markdown `.md` / `.markdown` / `.mdx` 按 ATX 标题切分章节，纯文本 `.txt` 整文件作一节）。
 - 存储：Node 内置 `node:sqlite`，按项目落盘在 `~/.zcode/cli/plugins/data/zcode-code-index/`，跨会话复用、增量更新。
 - 架构参照 IntelliJ 文件索引的思路：可索引文件集 → 每文件 stamp（size/mtime/hash）→ 只处理脏文件 → 查询前先补齐（catch-up）。
 
@@ -211,6 +211,7 @@ MCP server 启动 → 主动检查当前会话项目，之后每隔约 2 秒检�
 
 - tree-sitter 不做类型检查：同名符号靠 `container` / 文件 / 行号消歧；跨语言（例如 Kotlin 调 Java）的解析只在同一语言家族规则内推断。
 - 代码只索引声明级元素：参数、函数内局部变量、字符串字面量不在索引内，这类问题可用 `search_text` 限定范围查找。文档按章节整段索引标题与正文，可被 `search_docs` 按子串（不区分大小写，支持中文）命中；只覆盖 Markdown/MDX 与纯文本，PDF、Word 等二进制文档不在索引内。
+- Vue SFC（`.vue`）：索引 `<script>` / `<script setup>`（TypeScript / TSX / JavaScript）与 `<template>`；`<style>` 和自定义块不索引。Options API（`methods` / `computed` / `props` / `data` / `setup` 返回对象）与 `defineProps` / `defineOptions` 宏（含本地 `interface` / `type` 引用）会生成组件内符号；组件名取 `defineOptions` / `name` 选项或文件名（`index.vue` 取上级目录）。模板记录组件标签（PascalCase 或 kebab-case）、事件处理器、指令 / 绑定表达式与 `{{ }}` 插值中引用的脚本绑定；`v-for` / `v-slot` 局部变量不记录，未在脚本中声明或导入的名字会被过滤。
 - 文档标题按 Markdown ATX 标题（`#` … `######`）切分，忽略围栏代码块、HTML 注释和文件开头 YAML front matter 内的 `#`；Setext 标题（下划线式）不识别。
 - `read_symbol` 和 `search_text` 共用最近扫描的文件清单和单文件 2,500,000 字节上限。Git 通过 `ls-files` 列出已跟踪及未被忽略的未跟踪文件，非 Git 或 Git 不可用时按内置忽略目录遍历。新建文件或忽略规则变化可能要等下一轮扫描。拒绝越界路径，跳过链接重定向、非普通文件、二进制及无效 UTF-8。
 - 首次打开大仓库需要几十秒到几分钟（ZCode 仓库 9.5k 文件约 15 s），期间查询返回部分结果。
@@ -280,6 +281,12 @@ zcode plugins install zcode-code-index@zcode-code-index-marketplace --scope user
 - **权限与开关**：索引按项目开关（默认开启），可随时在索引管理关闭；关闭后工具返回 disabled，hooks 停止提示。
 
 ## 版本更新
+
+### 0.8.0
+
+- 新增 Vue 单文件组件（`.vue`）索引：解析 `<script>` / `<script setup>`，支持 Options API（`methods` / `computed` / `props` / `data` / `setup`）与 `defineProps` / `defineOptions` 宏。
+- 每个 `.vue` 生成组件级符号（取 `defineOptions` / `name` 选项或文件名），模板中的组件标签、事件处理器、指令 / 绑定表达式与插值引用会被索引，可用于跨文件 `find_references`、`get_symbol_at` 与 `analyze_calls`。
+- 沿用索引格式 3，非 Vue 项目无需重建索引；开启的项目在下次扫描时自动纳入 `.vue` 文件。
 
 ### 0.7.2
 

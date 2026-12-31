@@ -60,7 +60,7 @@ export async function indexFiles(files: IndexTaskFile[], engineFactory: () => Pr
             throw error;
           }
         }
-        data = await treeSitter.indexSource(extractor, text);
+        data = await treeSitter.indexSource(extractor, text, file.absPath);
       }
       results.push({
         fileId: file.fileId,

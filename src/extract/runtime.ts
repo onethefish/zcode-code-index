@@ -65,17 +65,17 @@ export class ExtractRuntime {
     return new ExtractRuntime(location);
   }
 
-  async language(extractor: LanguageExtractor): Promise<Language> {
-    let language = this.languages.get(extractor.grammarFile);
+  async language(grammarFile: string): Promise<Language> {
+    let language = this.languages.get(grammarFile);
     if (!language) {
-      language = await Language.load(join(this.location.grammarDir, extractor.grammarFile));
-      this.languages.set(extractor.grammarFile, language);
+      language = await Language.load(join(this.location.grammarDir, grammarFile));
+      this.languages.set(grammarFile, language);
     }
     return language;
   }
 
-  async parse(extractor: LanguageExtractor, source: string): Promise<Tree> {
-    this.parser.setLanguage(await this.language(extractor));
+  async parse(extractor: LanguageExtractor, source: string, grammarFile = extractor.grammarFile): Promise<Tree> {
+    this.parser.setLanguage(await this.language(grammarFile));
     const tree = this.parser.parse(source);
     if (!tree) throw new Error(`tree-sitter could not parse ${extractor.lang} source`);
     return tree;
@@ -86,10 +86,12 @@ export class ExtractRuntime {
    * The tree lives in WASM memory and must be freed explicitly: trees that are never deleted grow the
    * heap by roughly 30x the source size until the module aborts (every later parse then fails).
    */
-  async indexSource(extractor: LanguageExtractor, source: string): Promise<FileIndexData> {
-    const tree = await this.parse(extractor, source);
+  async indexSource(extractor: LanguageExtractor, source: string, path?: string): Promise<FileIndexData> {
+    const prepared = extractor.prepare?.(source);
+    const tree = await this.parse(extractor, prepared?.source ?? source, prepared?.grammarFile);
     try {
-      return extractor.extract(tree, source);
+      // The extractor gets the original source: prepared text keeps the same offsets, so node indices still slice it.
+      return extractor.extract(tree, source, path);
     } finally {
       tree.delete();
     }

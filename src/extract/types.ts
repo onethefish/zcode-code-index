@@ -114,13 +114,24 @@ export interface FileIndexData {
   sections?: DocSectionDef[];
 }
 
+/** Optional text handed to tree-sitter instead of the raw file (e.g. a Vue SFC with non-script regions masked). */
+export interface PreparedSource {
+  /** Text to parse. Positions must stay aligned with the original source (same length and newlines). */
+  source: string;
+  /** Grammar file overriding `grammarFile` for this file. */
+  grammarFile?: string;
+}
+
 export interface LanguageExtractor {
   readonly lang: string;
   /** Lower-case extensions without the dot. */
   readonly extensions: readonly string[];
   /** File name inside the grammars directory. */
   readonly grammarFile: string;
-  extract(tree: Tree, source: string): FileIndexData;
+  /** Optional pre-parse transform of the file text. */
+  prepare?(source: string): PreparedSource;
+  /** `path` is the indexed file's path; extractors that derive names from it (Vue components) use the basename. */
+  extract(tree: Tree, source: string, path?: string): FileIndexData;
 }
 
 export function emptyIndex(lang: string): FileIndexData {

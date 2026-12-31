@@ -8,7 +8,7 @@ export async function indexSource(path: string, source: string): Promise<FileInd
   const extractor = extractorFor(path);
   if (!extractor) throw new Error(`no extractor for ${path}`);
   runtime ??= ExtractRuntime.create();
-  return (await runtime).indexSource(extractor, source);
+  return (await runtime).indexSource(extractor, source, path);
 }
 
 export function names(data: FileIndexData, kind?: string): string[] {

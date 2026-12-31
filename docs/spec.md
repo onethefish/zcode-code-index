@@ -13,7 +13,7 @@ ZCode 自带的代码与文档索引能力：对 ZCode 项目（可包含多个�
 5. **单写多读**：同一项目同一时刻只有一个进程写库（文件锁）；所有进程可读。
 6. **诚实标注**：结果附 `index` 块（state、partial、stale、progress）；引用解析附 `confidence`；同名声明列入 `otherDeclarations`。
 7. **主动使用**　工具配置 `alwaysLoad`。插件随包提供 skill、hooks 和可选只读角色 `zcode-code-index:code-index-explorer`，尊重用户的角色选择。业务流程问题优先复用证据，浅查调用主链，再核实关键方法。派发任务时限制范围、标明证据与缺口。内置 Explore 只追加阅读建议，其他角色附加简短工具指引，插件自己的角色保留原提示。连续两次广搜或一次大结果提醒一次，使用工具后重置。关闭索引后仅会话开始说明状态。
-8. **边界**：代码只索引声明级元素；不做类型检查；文档索引 Markdown（`.md`/`.markdown`/`.mdx`，按 ATX 标题切分章节，忽略围栏代码块、HTML 注释与开头 YAML front matter）与纯文本（`.txt`，整文件一节），不索引 PDF/Word 等二进制文档；单文件 > 2.5 MB 不索引；二进制跳过；使用 Git 清单过滤被忽略的未跟踪文件，无 Git 时沿用目录遍历规则。
+8. **边界**：代码只索引声明级元素；不做类型检查；Vue SFC 只解析 `<script>` / `<script setup>`（TS / TSX / JS）与 `<template>`，不索引 `<style>` 和自定义块，模板只记录引用的脚本绑定（组件标签、事件处理器、指令 / 绑定表达式、插值），`v-for` / `v-slot` 局部变量与未在脚本声明或导入的名字不记录；Options API 成员、`defineProps` / `defineOptions` 与组件级符号（`defineOptions` / `name` 选项或文件名）计入符号。文档索引 Markdown（`.md`/`.markdown`/`.mdx`，按 ATX 标题切分章节，忽略围栏代码块、HTML 注释与开头 YAML front matter）与纯文本（`.txt`，整文件一节），不索引 PDF/Word 等二进制文档；单文件 > 2.5 MB 不索引；二进制跳过；使用 Git 清单过滤被忽略的未跟踪文件，无 Git 时沿用目录遍历规则。
 9. **按项目开关与管理**：每个项目默认开启，可在扩展视图「索引管理」中关闭 / 重新开启，作用于该项目的全部源文件夹；开关持久化在 `<dataDir>/settings.json`（项目级 `zcodeProjects.<projectId>`，并镜像到各源文件夹 `projects.<rootKey>`；无项目级记录时兼容旧的按文件夹开关，任一文件夹关闭即项目关闭）。关闭时该项目不建立也不使用索引（MCP 工具返回 `disabled: true` / `state: "disabled"`，hooks 不再提示查索引，已打开的后台流水线在约 2 秒内关闭并释放锁）；重新开启后，当前可见或已有 MCP 会话的项目自动恢复索引。面板可按项目主动「更新索引」（立即扫描全部源文件夹并增量补齐）与「删除索引」（同时关闭开关；数据库被会话占用时通过同目录 `control.json` 延迟到该进程释放后删除）。不属于任何 ZCode 项目的独立文件夹按单文件夹项目管理，遗留索引目录显示为可删除的「未关联索引」。
 10. **多源文件夹**：单源文件夹项目的文件路径保持相对主源文件夹；多源文件夹项目把全部源文件夹的文件以绝对路径（posix）存进同一索引库，跨源文件夹合并查询；`file` 接受绝对路径或 `<源文件夹名>/<相对路径>`，`paths` 过滤支持相对路径（作用于每个源文件夹）、`<源文件夹名>/...` 或绝对路径；结果 `index.roots` / `index_status.roots` 列出全部源文件夹（仅多源文件夹时出现在 `index` 块）。项目源文件夹变化时运行时在维护轮询中检测并重建流水线。
 11. **结果体积有界**：工具结果进入上下文后会随之后的每次请求重复携带，所以结果刻意精简（`search_symbol` 命中不重复输出 `qualifiedName` / `modifiers` / `id` / `column`，`container` 去掉文件包名前缀；`search_docs` 每节最多 3 行 `行号: 文本` 片段、每行截到 160 字符；`search_file` 按目录分组；大纲叶子不带空 `children`），且 `search_symbol` / `search_docs` 的列表序列化超过约 12k 字符时截掉尾部（最不相关）条目并在 `hint` 中提示收窄。
@@ -57,6 +57,7 @@ hook 子命令：`mcp-server.mjs hook session-start|prompt|pre-tool|post-tool`�
 | 大型类型保护、显式预算、附近候选、同一行重载、直接调用的节点和字符预算、哈希失效 | `tests/mcp/declaration.test.ts`、`tests/query/calls.test.ts` |
 | 文本搜索限幅、路径边界、链接、忽略、字节与返回字符边界、多源路径冲突 | `tests/mcp/source.test.ts`、`tests/index/multi-root.test.ts` |
 | 文档提取：Markdown 标题切分/嵌套路径/围栏代码块忽略/CRLF、纯文本章节、增量与删除级联 | `tests/extract/documents.test.ts`、`tests/index/pipeline.test.ts` |
+| Vue SFC：`<script setup>` / 双 script / TSX 语法 / Options API / `defineProps`（内联、数组、对象、本地 interface / type） / `defineOptions`；组件符号与模板引用（组件标签、事件、指令、插值、模板字符串、`v-for` / `v-slot` 作用域）、CRLF、破损输入；跨文件组件引用、模板调用树、结构/定位/源码工具 | `tests/extract/vue.test.ts`、`tests/query/vue.test.ts` |
 | 项目开关默认开启 / 持久化 / 损坏恢复；项目登记表容错 | `tests/config/settings.test.ts` |
 | 管理服务：列出项目、更新进度、开关、删除；激活和切换项目自动建库、运行时开关、停用释放锁、延迟删除、closed 状态 hook | `tests/admin/service.test.ts`、`tests/extension/activation.test.ts`、`tests/mcp/runtime.test.ts` |
 | 子代理派发指引追加；`code-index-explorer` 派发不追加指引且计为索引使用；连续大范围 Grep/Glob/Explore 未用索引只提醒一次并在使用索引后重置；PostToolUse 大结果提醒；单文件/未索引目录不计数；禁用项目静默 | `tests/mcp/hooks.test.ts` |

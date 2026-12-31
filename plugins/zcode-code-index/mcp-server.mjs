@@ -35860,9 +35860,9 @@ function parseAnyPredicate(steps, index, operator, textPredicates) {
     });
   } else {
     const captureName = steps[1].name;
-    const stringValue = steps[2].value;
-    const matches = /* @__PURE__ */ __name((n) => n.text === stringValue, "matches");
-    const doesNotMatch = /* @__PURE__ */ __name((n) => n.text !== stringValue, "doesNotMatch");
+    const stringValue2 = steps[2].value;
+    const matches = /* @__PURE__ */ __name((n) => n.text === stringValue2, "matches");
+    const doesNotMatch = /* @__PURE__ */ __name((n) => n.text !== stringValue2, "doesNotMatch");
     textPredicates[index].push((captures) => {
       const nodes = [];
       for (const c of captures) {
@@ -41593,8 +41593,1269 @@ var typescriptExtractor = createTypescriptExtractor(
 );
 var tsxExtractor = createTypescriptExtractor("tsx", ["tsx", "jsx"], "tree-sitter-tsx.wasm");
 
+// src/extract/languages/vue.ts
+var TS_GRAMMAR = "tree-sitter-typescript.wasm";
+var TSX_GRAMMAR = "tree-sitter-tsx.wasm";
+function readTagName(source, start2) {
+  let i2 = start2;
+  while (i2 < source.length && /[A-Za-z0-9_:.-]/.test(source[i2])) i2++;
+  return i2;
+}
+function parseTag(source, lt, limit) {
+  let i2 = lt + 1;
+  if (i2 >= limit || !/[A-Za-z]/.test(source[i2])) return void 0;
+  const nameStart = i2;
+  i2 = readTagName(source, i2);
+  if (i2 >= limit) return void 0;
+  const name2 = source.slice(nameStart, i2);
+  const attrs = [];
+  while (i2 < limit) {
+    while (i2 < limit && /\s/.test(source[i2])) i2++;
+    if (i2 >= limit) return void 0;
+    if (source[i2] === ">") return { name: name2, nameStart, end: i2 + 1, selfClosing: false, attrs };
+    if (source[i2] === "/" && source[i2 + 1] === ">") return { name: name2, nameStart, end: i2 + 2, selfClosing: true, attrs };
+    const attrStart = i2;
+    while (i2 < limit && !/[\s=>]/.test(source[i2])) {
+      if (source[i2] === "/" && source[i2 + 1] === ">") break;
+      i2++;
+    }
+    if (i2 === attrStart) {
+      i2++;
+      continue;
+    }
+    const attrName = source.slice(attrStart, i2);
+    let j = i2;
+    while (j < limit && /\s/.test(source[j])) j++;
+    if (source[j] === "=") {
+      j++;
+      while (j < limit && /\s/.test(source[j])) j++;
+      if (source[j] === '"' || source[j] === "'") {
+        const quote = source[j];
+        const valueStart = j + 1;
+        const close = source.indexOf(quote, valueStart);
+        if (close < 0 || close >= limit) {
+          attrs.push({ name: attrName, nameStart: attrStart, value: source.slice(valueStart, limit), valueStart });
+          return void 0;
+        }
+        attrs.push({ name: attrName, nameStart: attrStart, value: source.slice(valueStart, close), valueStart });
+        i2 = close + 1;
+      } else {
+        const valueStart = j;
+        while (j < limit && !/[\s>]/.test(source[j])) {
+          if (source[j] === "/" && source[j + 1] === ">") break;
+          j++;
+        }
+        attrs.push({ name: attrName, nameStart: attrStart, value: source.slice(valueStart, j), valueStart });
+        i2 = j;
+      }
+    } else {
+      attrs.push({ name: attrName, nameStart: attrStart });
+    }
+  }
+  return void 0;
+}
+function findClosingTag(source, from, tag) {
+  let pos = from;
+  while (pos < source.length) {
+    const lt = source.indexOf("</", pos);
+    if (lt < 0) break;
+    const nameEnd = readTagName(source, lt + 2);
+    if (source.slice(lt + 2, nameEnd).toLowerCase() === tag && (nameEnd >= source.length || /[\s>]/.test(source[nameEnd]))) {
+      const gt = source.indexOf(">", nameEnd);
+      if (gt >= 0) return { contentEnd: lt, tagEnd: gt + 1 };
+      break;
+    }
+    pos = lt + 2;
+  }
+  return { contentEnd: source.length, tagEnd: source.length };
+}
+function findTemplateClose(source, from) {
+  let depth = 1;
+  let i2 = from;
+  while (i2 < source.length) {
+    const lt = source.indexOf("<", i2);
+    if (lt < 0) break;
+    if (source.startsWith("<!--", lt)) {
+      const end = source.indexOf("-->", lt + 4);
+      i2 = end < 0 ? source.length : end + 3;
+      continue;
+    }
+    if (source.startsWith("<![CDATA[", lt)) {
+      const end = source.indexOf("]]>", lt + 9);
+      i2 = end < 0 ? source.length : end + 3;
+      continue;
+    }
+    if (source.startsWith("<!", lt) || source.startsWith("<?", lt)) {
+      const gt = source.indexOf(">", lt + 2);
+      i2 = gt < 0 ? source.length : gt + 1;
+      continue;
+    }
+    if (source.startsWith("</", lt)) {
+      const nameEnd = readTagName(source, lt + 2);
+      const name2 = source.slice(lt + 2, nameEnd).toLowerCase();
+      const gt = source.indexOf(">", nameEnd);
+      if (gt < 0) break;
+      if (name2 === "template") {
+        depth--;
+        if (depth === 0) return { contentEnd: lt, tagEnd: gt + 1 };
+      }
+      i2 = gt + 1;
+      continue;
+    }
+    const tag = parseTag(source, lt, source.length);
+    if (!tag) {
+      i2 = lt + 1;
+      continue;
+    }
+    if (tag.name.toLowerCase() === "template" && !tag.selfClosing) depth++;
+    i2 = tag.end;
+  }
+  return { contentEnd: source.length, tagEnd: source.length };
+}
+function parseSfc(source) {
+  const blocks = [];
+  let i2 = 0;
+  while (i2 < source.length) {
+    const lt = source.indexOf("<", i2);
+    if (lt < 0) break;
+    if (source.startsWith("<!--", lt)) {
+      const end = source.indexOf("-->", lt + 4);
+      i2 = end < 0 ? source.length : end + 3;
+      continue;
+    }
+    if (source.startsWith("<!", lt) || source.startsWith("<?", lt)) {
+      const gt = source.indexOf(">", lt + 2);
+      i2 = gt < 0 ? source.length : gt + 1;
+      continue;
+    }
+    if (source.startsWith("</", lt)) {
+      const gt = source.indexOf(">", lt + 2);
+      i2 = gt < 0 ? source.length : gt + 1;
+      continue;
+    }
+    const tag = parseTag(source, lt, source.length);
+    if (!tag) {
+      i2 = lt + 1;
+      continue;
+    }
+    const name2 = tag.name.toLowerCase();
+    if (tag.selfClosing) {
+      blocks.push({ tag: name2, attrs: tag.attrs, tagStart: lt, contentStart: tag.end, contentEnd: tag.end, tagEnd: tag.end, selfClosing: true });
+      i2 = tag.end;
+      continue;
+    }
+    const close = name2 === "template" ? findTemplateClose(source, tag.end) : findClosingTag(source, tag.end, name2);
+    blocks.push({ tag: name2, attrs: tag.attrs, tagStart: lt, contentStart: tag.end, contentEnd: close.contentEnd, tagEnd: close.tagEnd, selfClosing: false });
+    i2 = close.tagEnd;
+  }
+  const scripts = blocks.filter((block) => block.tag === "script" && !block.selfClosing);
+  const template = blocks.find((block) => block.tag === "template" && !block.selfClosing);
+  return { scripts, template };
+}
+function attrValue(block, name2) {
+  const attr = block.attrs.find((candidate) => candidate.name.toLowerCase() === name2);
+  return attr?.value;
+}
+function scriptUsesTsx(sfc) {
+  return sfc.scripts.some((block) => {
+    const lang = (attrValue(block, "lang") ?? "").toLowerCase();
+    return lang === "tsx" || lang === "jsx";
+  });
+}
+var maskOutside = (text) => text.replace(/[^\n]/g, " ");
+function maskScripts(source, scripts) {
+  const parts2 = [];
+  let cursor = 0;
+  for (const block of scripts) {
+    if (block.contentStart < cursor) continue;
+    parts2.push(maskOutside(source.slice(cursor, block.contentStart)));
+    parts2.push(source.slice(block.contentStart, block.contentEnd));
+    cursor = block.contentEnd;
+  }
+  parts2.push(maskOutside(source.slice(cursor)));
+  return parts2.join("");
+}
+var FUNCTION_LIKE = /* @__PURE__ */ new Set(["method_definition", "arrow_function", "function_expression", "function", "function_declaration", "generator_function"]);
+var FUNCTION_VALUES2 = /* @__PURE__ */ new Set(["arrow_function", "function_expression", "function", "method_definition"]);
+function keyName(node2, source) {
+  if (!node2) return void 0;
+  if (node2.type === "property_identifier" || node2.type === "identifier" || node2.type === "shorthand_property_identifier" || node2.type === "private_property_identifier") {
+    return source.slice(node2.startIndex, node2.endIndex);
+  }
+  if (node2.type === "string") return stringValue(node2, source);
+  if (node2.type === "number") return source.slice(node2.startIndex, node2.endIndex);
+  return void 0;
+}
+function stringValue(node2, source) {
+  if (!node2 || node2.type !== "string") return void 0;
+  const raw = source.slice(node2.startIndex, node2.endIndex);
+  if (!/^["']/.test(raw)) return void 0;
+  const fragment = node2.namedChild(0);
+  if (fragment?.type === "string_fragment") return source.slice(fragment.startIndex, fragment.endIndex);
+  return unquote(raw);
+}
+function objectMembers(object2, source) {
+  const members2 = [];
+  for (let i2 = 0; i2 < object2.namedChildCount; i2++) {
+    const child = object2.namedChild(i2);
+    if (!child) continue;
+    if (child.type === "pair") {
+      const key = child.childForFieldName("key");
+      const value = child.childForFieldName("value");
+      const name2 = keyName(key, source);
+      if (name2 && value) members2.push({ name: name2, keyNode: key ?? child, memberNode: child, valueNode: value, isMethod: false });
+    } else if (child.type === "method_definition") {
+      const nameNode = child.childForFieldName("name");
+      const name2 = keyName(nameNode, source);
+      if (name2) members2.push({ name: name2, keyNode: nameNode ?? child, memberNode: child, valueNode: child, isMethod: true });
+    } else if (child.type === "shorthand_property_identifier") {
+      const name2 = source.slice(child.startIndex, child.endIndex);
+      members2.push({ name: name2, keyNode: child, memberNode: child, valueNode: child, isMethod: false });
+    }
+  }
+  return members2;
+}
+function unwrapParens(node2) {
+  let current = node2;
+  while (current.type === "parenthesized_expression") {
+    const inner = current.namedChild(0);
+    if (!inner) break;
+    current = inner;
+  }
+  return current;
+}
+function functionBodyOf(node2) {
+  if (!node2 || !FUNCTION_LIKE.has(node2.type)) return void 0;
+  return node2.childForFieldName("body") ?? void 0;
+}
+function memberSignature(member, source) {
+  const body2 = functionBodyOf(member.valueNode);
+  const end = body2?.startIndex ?? member.memberNode.endIndex;
+  return firstLine(source.slice(member.memberNode.startIndex, end));
+}
+function defaultExportValue(root) {
+  for (let i2 = 0; i2 < root.namedChildCount; i2++) {
+    const child = root.namedChild(i2);
+    if (child?.type === "export_statement") {
+      const value = child.childForFieldName("value");
+      if (value) return value;
+    }
+  }
+  return void 0;
+}
+function optionsObjectOf(value, source) {
+  const inner = unwrapParens(value);
+  if (inner.type === "object") return inner;
+  if (inner.type === "as_expression" || inner.type === "satisfies_expression") {
+    const expression = inner.childForFieldName("expression") ?? inner.namedChild(0);
+    return expression && expression.id !== inner.id ? optionsObjectOf(expression, source) : void 0;
+  }
+  if (inner.type === "call_expression") {
+    const callee = inner.childForFieldName("function");
+    const name2 = callee ? source.slice(callee.startIndex, callee.endIndex).trim() : "";
+    if (!/(?:^|\.)(defineComponent|extend)$/.test(name2)) return void 0;
+    const args2 = inner.childForFieldName("arguments");
+    if (!args2) return void 0;
+    for (let i2 = 0; i2 < args2.namedChildCount; i2++) {
+      const arg = args2.namedChild(i2);
+      if (!arg) continue;
+      const unwrapped = unwrapParens(arg);
+      if (unwrapped.type === "object") return unwrapped;
+    }
+  }
+  return void 0;
+}
+function returnedObjects(fn) {
+  const body2 = functionBodyOf(fn);
+  if (!body2) return [];
+  const direct = unwrapParens(body2);
+  if (direct.type === "object") return [direct];
+  if (body2.type !== "statement_block") return [];
+  const objects = [];
+  const visit2 = (node2) => {
+    if (node2.type === "return_statement") {
+      const arg = node2.namedChild(0);
+      if (arg) {
+        const unwrapped = unwrapParens(arg);
+        if (unwrapped.type === "object") objects.push(unwrapped);
+      }
+      return;
+    }
+    if (FUNCTION_LIKE.has(node2.type)) return;
+    for (let i2 = 0; i2 < node2.namedChildCount; i2++) {
+      const child = node2.namedChild(i2);
+      if (child) visit2(child);
+    }
+  };
+  visit2(body2);
+  return objects;
+}
+function returnedDecls(fn, source) {
+  const decls = [];
+  for (const object2 of returnedObjects(fn)) {
+    for (const member of objectMembers(object2, source)) {
+      const isFunction = member.isMethod || member.valueNode !== void 0 && FUNCTION_VALUES2.has(member.valueNode.type);
+      decls.push({
+        name: member.name,
+        kind: isFunction ? "method" : "property",
+        range: rangeOf(member.memberNode),
+        signature: memberSignature(member, source),
+        doc: docCommentAbove(member.memberNode, source)
+      });
+    }
+  }
+  return decls;
+}
+function collectOptions(root, source) {
+  const result = { members: [] };
+  const exported = defaultExportValue(root);
+  if (!exported) return result;
+  const object2 = optionsObjectOf(exported, source);
+  if (!object2) return result;
+  for (const entry of objectMembers(object2, source)) {
+    switch (entry.name) {
+      case "name": {
+        const name2 = stringValue(entry.valueNode, source);
+        if (name2) result.name = name2;
+        break;
+      }
+      case "methods": {
+        const obj = entry.valueNode ? unwrapParens(entry.valueNode) : void 0;
+        if (obj?.type !== "object") break;
+        for (const member of objectMembers(obj, source)) {
+          result.members.push({
+            name: member.name,
+            kind: "method",
+            range: rangeOf(member.memberNode),
+            signature: memberSignature(member, source),
+            doc: docCommentAbove(member.memberNode, source)
+          });
+        }
+        break;
+      }
+      case "computed": {
+        const obj = entry.valueNode ? unwrapParens(entry.valueNode) : void 0;
+        if (obj?.type !== "object") break;
+        for (const member of objectMembers(obj, source)) {
+          result.members.push({
+            name: member.name,
+            kind: "property",
+            range: rangeOf(member.memberNode),
+            signature: memberSignature(member, source),
+            doc: docCommentAbove(member.memberNode, source)
+          });
+        }
+        break;
+      }
+      case "props": {
+        const value = entry.valueNode ? unwrapParens(entry.valueNode) : void 0;
+        if (!value) break;
+        if (value.type === "array") {
+          for (let i2 = 0; i2 < value.namedChildCount; i2++) {
+            const item = value.namedChild(i2);
+            if (item?.type !== "string") continue;
+            const name2 = stringValue(item, source);
+            if (name2) {
+              result.members.push({
+                name: name2,
+                kind: "property",
+                range: rangeOf(item),
+                signature: firstLine(source.slice(item.startIndex, item.endIndex))
+              });
+            }
+          }
+        } else if (value.type === "object") {
+          for (const member of objectMembers(value, source)) {
+            result.members.push({
+              name: member.name,
+              kind: "property",
+              range: rangeOf(member.memberNode),
+              signature: memberSignature(member, source),
+              doc: docCommentAbove(member.memberNode, source)
+            });
+          }
+        }
+        break;
+      }
+      case "data":
+      case "setup": {
+        if (entry.valueNode) result.members.push(...returnedDecls(entry.valueNode, source));
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return result;
+}
+function collectMacros(root, source) {
+  const result = { props: [] };
+  const seen = /* @__PURE__ */ new Set();
+  const localTypes = /* @__PURE__ */ new Map();
+  const visitTypes = (node2) => {
+    if (node2.type === "interface_declaration" || node2.type === "type_alias_declaration") {
+      const nameNode = node2.childForFieldName("name");
+      const container = node2.type === "interface_declaration" ? node2.childForFieldName("body") : node2.childForFieldName("value");
+      const name2 = nameNode ? source.slice(nameNode.startIndex, nameNode.endIndex) : "";
+      if (name2 && container && (container.type === "interface_body" || container.type === "object_type")) {
+        const members2 = [];
+        for (let i2 = 0; i2 < container.namedChildCount; i2++) {
+          const member = container.namedChild(i2);
+          if (member?.type === "property_signature") members2.push(member);
+        }
+        localTypes.set(name2, members2);
+      }
+    }
+    for (let i2 = 0; i2 < node2.namedChildCount; i2++) {
+      const child = node2.namedChild(i2);
+      if (child) visitTypes(child);
+    }
+  };
+  visitTypes(root);
+  const visit2 = (node2) => {
+    if (node2.type === "call_expression") {
+      const callee = node2.childForFieldName("function");
+      const calleeName = callee ? source.slice(callee.startIndex, callee.endIndex).trim() : "";
+      const last = calleeName.split(".").at(-1) ?? "";
+      if (last === "defineProps") collectDefineProps(node2, source, result.props, seen, localTypes);
+      else if (last === "defineOptions") collectDefineOptions(node2, source, result);
+    }
+    for (let i2 = 0; i2 < node2.namedChildCount; i2++) {
+      const child = node2.namedChild(i2);
+      if (child) visit2(child);
+    }
+  };
+  visit2(root);
+  return result;
+}
+function collectDefineProps(call, source, props, seen, localTypes) {
+  const add2 = (name2, node2, signature) => {
+    if (!name2 || seen.has(name2)) return;
+    seen.add(name2);
+    props.push({
+      name: name2,
+      kind: "property",
+      range: rangeOf(node2),
+      signature: signature ?? firstLine(source.slice(node2.startIndex, node2.endIndex))
+    });
+  };
+  const addObjectType = (type) => {
+    for (let j = 0; j < type.namedChildCount; j++) {
+      const member = type.namedChild(j);
+      if (member?.type !== "property_signature") continue;
+      add2(keyName(member.childForFieldName("name"), source), member, firstLine(source.slice(member.startIndex, member.endIndex)));
+    }
+  };
+  const typeArgs = call.childForFieldName("type_arguments");
+  if (typeArgs) {
+    for (let i2 = 0; i2 < typeArgs.namedChildCount; i2++) {
+      const type = typeArgs.namedChild(i2);
+      if (!type) continue;
+      if (type.type === "object_type") {
+        addObjectType(type);
+        continue;
+      }
+      const reference = type.type === "generic_type" ? type.childForFieldName("name") : type;
+      if (reference?.type === "type_identifier") {
+        const name2 = source.slice(reference.startIndex, reference.endIndex);
+        for (const member of localTypes.get(name2) ?? []) {
+          add2(keyName(member.childForFieldName("name"), source), member, firstLine(source.slice(member.startIndex, member.endIndex)));
+        }
+      }
+    }
+  }
+  const args2 = call.childForFieldName("arguments");
+  if (args2) {
+    for (let i2 = 0; i2 < args2.namedChildCount; i2++) {
+      const arg = args2.namedChild(i2);
+      if (!arg) continue;
+      if (arg.type === "array") {
+        for (let j = 0; j < arg.namedChildCount; j++) {
+          const item = arg.namedChild(j);
+          if (item?.type !== "string") continue;
+          add2(stringValue(item, source), item, firstLine(source.slice(item.startIndex, item.endIndex)));
+        }
+      } else if (arg.type === "object") {
+        for (const member of objectMembers(arg, source)) {
+          add2(member.name, member.memberNode, memberSignature(member, source));
+        }
+      }
+    }
+  }
+}
+function collectDefineOptions(call, source, result) {
+  const args2 = call.childForFieldName("arguments");
+  if (!args2) return;
+  for (let i2 = 0; i2 < args2.namedChildCount; i2++) {
+    const arg = args2.namedChild(i2);
+    if (arg?.type !== "object") continue;
+    for (const member of objectMembers(arg, source)) {
+      if (member.name !== "name") continue;
+      const name2 = stringValue(member.valueNode, source);
+      if (name2) result.name ??= name2;
+    }
+  }
+}
+function pascalCase(value) {
+  return value.split(/[^A-Za-z0-9$]+/).filter(Boolean).map((part) => part[0].toUpperCase() + part.slice(1)).join("");
+}
+function resolveComponentName(explicit, path) {
+  const cleaned = explicit?.trim();
+  if (cleaned) {
+    if (/^[A-Za-z_$][\w$]*$/.test(cleaned)) return cleaned;
+    const pascal = pascalCase(cleaned);
+    if (/^[A-Za-z_$][\w$]*$/.test(pascal)) return pascal;
+  }
+  if (!path) return void 0;
+  const parts2 = path.split(/[\\/]/).filter(Boolean);
+  const base = parts2[parts2.length - 1] ?? "";
+  const stem = base.replace(/\.[^.]+$/, "");
+  let raw = stem;
+  if (stem.toLowerCase() === "index" && parts2.length >= 2) raw = parts2[parts2.length - 2];
+  const name2 = pascalCase(raw);
+  return /^[A-Za-z_$][\w$]*$/.test(name2) ? name2 : void 0;
+}
+function fileEnd(source) {
+  let line = 1;
+  let lineStart2 = 0;
+  for (let i2 = 0; i2 < source.length; i2++) {
+    if (source[i2] === "\n") {
+      line++;
+      lineStart2 = i2 + 1;
+    }
+  }
+  return { line, column: source.slice(lineStart2).replace(/\r$/, "").length + 1 };
+}
+function componentSymbol(name2, source) {
+  return {
+    name: name2,
+    kind: "object",
+    container: "",
+    qualifiedName: name2,
+    range: { start: { line: 1, column: 1 }, end: fileEnd(source) },
+    signature: `component ${name2}`,
+    modifiers: []
+  };
+}
+function collectImportBindings(root, source) {
+  const names = /* @__PURE__ */ new Set();
+  const collectClause = (node2) => {
+    if (node2.type === "identifier") {
+      names.add(source.slice(node2.startIndex, node2.endIndex));
+      return;
+    }
+    if (node2.type === "namespace_import") {
+      for (let i2 = 0; i2 < node2.namedChildCount; i2++) {
+        const child = node2.namedChild(i2);
+        if (child?.type === "identifier") names.add(source.slice(child.startIndex, child.endIndex));
+      }
+      return;
+    }
+    if (node2.type === "import_specifier") {
+      const binding = node2.childForFieldName("alias") ?? node2.childForFieldName("name");
+      if (binding?.type === "identifier") names.add(source.slice(binding.startIndex, binding.endIndex));
+      return;
+    }
+    if (node2.type === "import_clause" || node2.type === "named_imports") {
+      for (let i2 = 0; i2 < node2.namedChildCount; i2++) {
+        const child = node2.namedChild(i2);
+        if (child) collectClause(child);
+      }
+    }
+  };
+  const visit2 = (node2) => {
+    if (node2.type === "import_statement") {
+      for (let i2 = 0; i2 < node2.namedChildCount; i2++) {
+        const child = node2.namedChild(i2);
+        if (child?.type === "import_clause") collectClause(child);
+      }
+      return;
+    }
+    for (let i2 = 0; i2 < node2.namedChildCount; i2++) {
+      const child = node2.namedChild(i2);
+      if (child) visit2(child);
+    }
+  };
+  visit2(root);
+  return names;
+}
+function rangeContains(outer, point) {
+  const afterStart = point.line > outer.start.line || point.line === outer.start.line && point.column >= outer.start.column;
+  const beforeEnd = point.line < outer.end.line || point.line === outer.end.line && point.column < outer.end.column;
+  return afterStart && beforeEnd;
+}
+function rangeSpan(range) {
+  return range.end.line - range.start.line;
+}
+function attributeMemberRefs(refs, members2, container) {
+  if (members2.length === 0) return;
+  const ordered = [...members2].sort((a, b) => rangeSpan(a.range) - rangeSpan(b.range));
+  for (const ref of refs) {
+    if (ref.container !== container) continue;
+    if (ref.kind !== "call" && ref.kind !== "new" && ref.kind !== "value") continue;
+    const owner = ordered.find((member) => rangeContains(member.range, ref.range.start));
+    if (owner) ref.container = owner.qualifiedName;
+  }
+}
+var JS_KEYWORDS = /* @__PURE__ */ new Set([
+  "await",
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "debugger",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "enum",
+  "export",
+  "extends",
+  "false",
+  "finally",
+  "for",
+  "function",
+  "if",
+  "import",
+  "in",
+  "instanceof",
+  "let",
+  "new",
+  "null",
+  "return",
+  "super",
+  "switch",
+  "this",
+  "throw",
+  "true",
+  "try",
+  "typeof",
+  "var",
+  "void",
+  "while",
+  "with",
+  "yield"
+]);
+var VALUE_END_KEYWORDS = /* @__PURE__ */ new Set(["this", "true", "false", "null"]);
+var VOID_ELEMENTS = /* @__PURE__ */ new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+var NON_COMPONENT_HYPHENS = /* @__PURE__ */ new Set([
+  "annotation-xml",
+  "color-profile",
+  "font-face",
+  "font-face-format",
+  "font-face-name",
+  "font-face-src",
+  "font-face-uri",
+  "missing-glyph"
+]);
+function componentRefName(tag) {
+  if (/^[A-Z]/.test(tag)) return tag;
+  if (tag.includes("-") && !NON_COMPONENT_HYPHENS.has(tag.toLowerCase())) {
+    const name2 = tag.split("-").filter(Boolean).map((part) => part[0].toUpperCase() + part.slice(1)).join("");
+    return /^[A-Za-z_$][\w$]*$/.test(name2) ? name2 : void 0;
+  }
+  return void 0;
+}
+function isIdentStart(ch) {
+  return /[A-Za-z_$]/.test(ch);
+}
+function isIdentPart(ch) {
+  return /[\w$]/.test(ch);
+}
+function skipQuoted(expr, start2, quote) {
+  let i2 = start2 + 1;
+  while (i2 < expr.length) {
+    const ch = expr[i2];
+    if (ch === "\\") i2 += 2;
+    else if (ch === quote) return i2 + 1;
+    else i2++;
+  }
+  return expr.length;
+}
+function skipRegex(expr, start2) {
+  let i2 = start2 + 1;
+  let inClass = false;
+  while (i2 < expr.length) {
+    const ch = expr[i2];
+    if (ch === "\\") i2 += 2;
+    else if (ch === "[") {
+      inClass = true;
+      i2++;
+    } else if (ch === "]") {
+      inClass = false;
+      i2++;
+    } else if (ch === "/" && !inClass) {
+      i2++;
+      while (i2 < expr.length && /[a-z]/i.test(expr[i2])) i2++;
+      return i2;
+    } else i2++;
+  }
+  return expr.length;
+}
+function findMatchingBrace(expr, open3) {
+  let depth = 1;
+  let i2 = open3 + 1;
+  while (i2 < expr.length) {
+    const ch = expr[i2];
+    if (ch === "'" || ch === '"') {
+      i2 = skipQuoted(expr, i2, ch);
+      continue;
+    }
+    if (ch === "`") {
+      i2 = skipTemplateRaw(expr, i2);
+      continue;
+    }
+    if (ch === "/" && expr[i2 + 1] === "/") {
+      const nl = expr.indexOf("\n", i2 + 2);
+      i2 = nl < 0 ? expr.length : nl + 1;
+      continue;
+    }
+    if (ch === "/" && expr[i2 + 1] === "*") {
+      const end = expr.indexOf("*/", i2 + 2);
+      i2 = end < 0 ? expr.length : end + 2;
+      continue;
+    }
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) return i2;
+    }
+    i2++;
+  }
+  return -1;
+}
+function skipTemplateRaw(expr, start2) {
+  let i2 = start2 + 1;
+  while (i2 < expr.length) {
+    const ch = expr[i2];
+    if (ch === "\\") i2 += 2;
+    else if (ch === "`") return i2 + 1;
+    else if (ch === "$" && expr[i2 + 1] === "{") {
+      const close = findMatchingBrace(expr, i2 + 1);
+      if (close < 0) return expr.length;
+      i2 = close + 1;
+    } else i2++;
+  }
+  return expr.length;
+}
+function memberReceiver(expr, identStart) {
+  let end = identStart - 1;
+  while (end >= 0 && /\s/.test(expr[end])) end--;
+  if (expr[end] !== ".") return "";
+  const cursor = end;
+  let start2 = end;
+  let dot = cursor;
+  while (true) {
+    let j = dot - 1;
+    if (j >= 0 && expr[j] === "?") j--;
+    while (j >= 0 && /\s/.test(expr[j])) j--;
+    const segEnd = j + 1;
+    while (j >= 0 && /[\w$]/.test(expr[j])) j--;
+    const segStart = j + 1;
+    if (segStart === segEnd) break;
+    start2 = segStart;
+    let k = j;
+    while (k >= 0 && /\s/.test(expr[k])) k--;
+    if (k >= 0 && expr[k] === ".") {
+      dot = k;
+      continue;
+    }
+    break;
+  }
+  return expr.slice(start2, end).replace(/[\s?]+/g, "");
+}
+function scanJsExpression(expr, absStart, emit, isLocal) {
+  const n = expr.length;
+  let i2 = 0;
+  let braceDepth = 0;
+  let prevSig = "";
+  let regexAllowed = true;
+  const emitIdent = (name2, kind, start2, length, receiver = "") => {
+    if (isLocal(name2)) return;
+    emit(name2, kind, absStart + start2, absStart + start2 + length, receiver);
+  };
+  while (i2 < n) {
+    const ch = expr[i2];
+    if (/\s/.test(ch)) {
+      i2++;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      i2 = skipQuoted(expr, i2, ch);
+      prevSig = "v";
+      regexAllowed = false;
+      continue;
+    }
+    if (ch === "`") {
+      i2 = skipTemplate(expr, i2, absStart, emit, isLocal);
+      prevSig = "v";
+      regexAllowed = false;
+      continue;
+    }
+    if (ch === "/") {
+      const next = expr[i2 + 1];
+      if (next === "/") {
+        const nl = expr.indexOf("\n", i2 + 2);
+        i2 = nl < 0 ? n : nl + 1;
+        continue;
+      }
+      if (next === "*") {
+        const end = expr.indexOf("*/", i2 + 2);
+        i2 = end < 0 ? n : end + 2;
+        continue;
+      }
+      if (regexAllowed) {
+        i2 = skipRegex(expr, i2);
+        prevSig = "v";
+        regexAllowed = false;
+        continue;
+      }
+      i2++;
+      prevSig = "/";
+      regexAllowed = true;
+      continue;
+    }
+    if (/[0-9]/.test(ch) || ch === "." && /[0-9]/.test(expr[i2 + 1] ?? "")) {
+      i2++;
+      while (i2 < n && /[0-9a-fA-FxXoObBn_.]/.test(expr[i2])) i2++;
+      while (i2 < n && /[eE]/.test(expr[i2 - 1]) && /[+-]/.test(expr[i2])) {
+        i2++;
+        while (i2 < n && /[0-9]/.test(expr[i2])) i2++;
+      }
+      prevSig = "v";
+      regexAllowed = false;
+      continue;
+    }
+    if (isIdentStart(ch)) {
+      let j = i2 + 1;
+      while (j < n && isIdentPart(expr[j])) j++;
+      const word = expr.slice(i2, j);
+      const prev = prevSig;
+      let k = j;
+      while (k < n && /\s/.test(expr[k])) k++;
+      const nextChar = expr[k] ?? "";
+      if (prev === ".") {
+        if (nextChar === "(") {
+          const receiver = memberReceiver(expr, i2);
+          if (receiver) emitIdent(word, "call", i2, word.length, receiver);
+        }
+        prevSig = "v";
+        regexAllowed = false;
+        i2 = j;
+        continue;
+      }
+      if (JS_KEYWORDS.has(word)) {
+        prevSig = "k";
+        regexAllowed = !VALUE_END_KEYWORDS.has(word);
+        i2 = j;
+        continue;
+      }
+      const isKey = braceDepth > 0 && (prev === "{" || prev === ",") && nextChar === ":";
+      if (isKey) {
+        prevSig = "v";
+        regexAllowed = false;
+        i2 = j;
+        continue;
+      }
+      emitIdent(word, nextChar === "(" ? "call" : "value", i2, word.length);
+      prevSig = "v";
+      regexAllowed = false;
+      i2 = j;
+      continue;
+    }
+    if (ch === "{") {
+      braceDepth++;
+      prevSig = "{";
+      regexAllowed = true;
+      i2++;
+      continue;
+    }
+    if (ch === "}") {
+      braceDepth = Math.max(0, braceDepth - 1);
+      prevSig = "v";
+      regexAllowed = false;
+      i2++;
+      continue;
+    }
+    if (ch === ")" || ch === "]") {
+      prevSig = "v";
+      regexAllowed = false;
+      i2++;
+      continue;
+    }
+    if (ch === "?") {
+      if (expr[i2 + 1] === ".") {
+        prevSig = ".";
+        i2 += 2;
+        regexAllowed = true;
+        continue;
+      }
+      prevSig = "?";
+      regexAllowed = true;
+      i2++;
+      continue;
+    }
+    if (ch === ".") {
+      if (expr[i2 + 1] === "." && expr[i2 + 2] === ".") {
+        i2 += 3;
+        regexAllowed = true;
+        continue;
+      }
+      prevSig = ".";
+      regexAllowed = true;
+      i2++;
+      continue;
+    }
+    prevSig = ch;
+    regexAllowed = !/[)\]}v]/.test(ch);
+    i2++;
+  }
+}
+function skipTemplate(expr, start2, absStart, emit, isLocal) {
+  let i2 = start2 + 1;
+  while (i2 < expr.length) {
+    const ch = expr[i2];
+    if (ch === "\\") i2 += 2;
+    else if (ch === "`") return i2 + 1;
+    else if (ch === "$" && expr[i2 + 1] === "{") {
+      const close = findMatchingBrace(expr, i2 + 1);
+      if (close < 0) return expr.length;
+      scanJsExpression(expr.slice(i2 + 2, close), absStart + i2 + 2, emit, isLocal);
+      i2 = close + 1;
+    } else i2++;
+  }
+  return expr.length;
+}
+function splitTopLevel(text, separator) {
+  const parts2 = [];
+  let depth = 0;
+  let start2 = 0;
+  let i2 = 0;
+  while (i2 < text.length) {
+    const ch = text[i2];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      i2 = skipQuoted(text, i2, ch);
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+    else if (ch === separator && depth === 0) {
+      parts2.push(text.slice(start2, i2));
+      start2 = i2 + 1;
+    }
+    i2++;
+  }
+  parts2.push(text.slice(start2));
+  return parts2;
+}
+function findTopLevelChar(text, target) {
+  let depth = 0;
+  let i2 = 0;
+  while (i2 < text.length) {
+    const ch = text[i2];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      i2 = skipQuoted(text, i2, ch);
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+    else if (ch === target && depth === 0) return i2;
+    i2++;
+  }
+  return -1;
+}
+function parseBindingPattern(text, out2) {
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  if (trimmed.startsWith("...")) return parseBindingPattern(trimmed.slice(3), out2);
+  for (const part of splitTopLevel(trimmed, ",")) {
+    const piece = part.trim();
+    if (!piece) continue;
+    if (piece.startsWith("(") && piece.endsWith(")") || piece.startsWith("[") && piece.endsWith("]")) {
+      parseBindingPattern(piece.slice(1, -1), out2);
+    } else if (piece.startsWith("{") && piece.endsWith("}")) {
+      for (const rawEntry of splitTopLevel(piece.slice(1, -1), ",")) {
+        const entry = rawEntry.trim();
+        if (!entry) continue;
+        if (entry.startsWith("...")) {
+          parseBindingPattern(entry.slice(3), out2);
+          continue;
+        }
+        const colon = findTopLevelChar(entry, ":");
+        if (colon >= 0) {
+          const target = entry.slice(colon + 1);
+          const eq = findTopLevelChar(target, "=");
+          parseBindingPattern(eq >= 0 ? target.slice(0, eq) : target, out2);
+        } else {
+          const eq = findTopLevelChar(entry, "=");
+          parseBindingPattern(eq >= 0 ? entry.slice(0, eq) : entry, out2);
+        }
+      }
+    } else {
+      const eq = findTopLevelChar(piece, "=");
+      const name2 = (eq >= 0 ? piece.slice(0, eq) : piece).trim();
+      if (/^[A-Za-z_$][\w$]*$/.test(name2) && !JS_KEYWORDS.has(name2)) out2.push(name2);
+    }
+  }
+}
+function parseVFor(value) {
+  const match = /\s+(?:in|of)\s+/.exec(value);
+  if (!match) return void 0;
+  const locals = [];
+  parseBindingPattern(value.slice(0, match.index), locals);
+  return { locals, rhsStart: match.index + match[0].length };
+}
+function scanEventHandler(value, valueStart, emit, isLocal) {
+  const lead = value.length - value.trimStart().length;
+  const trimmed = value.trim();
+  if (!trimmed) return;
+  if (/^[A-Za-z_$][\w$]*(?:\s*\??\.\s*[A-Za-z_$][\w$]*)*$/.test(trimmed)) {
+    const ids = [...trimmed.matchAll(/[A-Za-z_$][\w$]*/g)];
+    const first = ids[0];
+    const last = ids[ids.length - 1];
+    if (!first || !last) return;
+    const base = valueStart + lead;
+    if (ids.length > 1) {
+      const name3 = first[0];
+      if (!isLocal(name3)) emit(name3, "value", base + (first.index ?? 0), base + (first.index ?? 0) + name3.length);
+    }
+    const name2 = last[0];
+    const receiver = ids.length > 1 ? trimmed.slice(0, last.index).replace(/\s+/g, "").replace(/[?.]+$/, "") : "";
+    if (!isLocal(name2)) emit(name2, "call", base + (last.index ?? 0), base + (last.index ?? 0) + name2.length, receiver);
+    return;
+  }
+  scanJsExpression(value, valueStart, emit, isLocal);
+}
+function isExpressionAttrName(name2) {
+  if (name2.startsWith(":") || name2.startsWith(".")) return true;
+  const lower = name2.toLowerCase();
+  if (!lower.startsWith("v-")) return false;
+  if (lower === "v-for" || lower === "v-slot" || lower.startsWith("v-slot:") || lower === "v-pre" || lower === "v-once" || lower === "v-cloak" || lower === "v-else") {
+    return false;
+  }
+  return true;
+}
+function scanTemplate(source, block) {
+  const drafts = [];
+  const frames = [];
+  const end = block.contentEnd;
+  const isLocal = (name2) => frames.some((frame) => frame.names.includes(name2));
+  const emit = (name2, kind, start2, finish, receiver = "") => {
+    if (isLocal(name2)) return;
+    drafts.push({ name: name2, kind, start: start2, end: finish, receiver });
+  };
+  const popFrames = (tag) => {
+    while (frames.length > 0) {
+      const frame = frames.pop();
+      if (frame.tag === tag) break;
+    }
+  };
+  let pos = block.contentStart;
+  while (pos < end) {
+    const ch = source[pos];
+    if (ch === "<") {
+      if (source.startsWith("<!--", pos)) {
+        const close = source.indexOf("-->", pos + 4);
+        pos = close < 0 || close + 3 > end ? end : close + 3;
+        continue;
+      }
+      if (source.startsWith("</", pos)) {
+        const nameStart = pos + 2;
+        const nameEnd = readTagName(source, nameStart);
+        const tag2 = source.slice(nameStart, nameEnd).toLowerCase();
+        const gt = source.indexOf(">", nameEnd);
+        pos = gt < 0 || gt >= end ? end : gt + 1;
+        popFrames(tag2);
+        continue;
+      }
+      const tag = parseTag(source, pos, end);
+      if (!tag) {
+        pos++;
+        continue;
+      }
+      const lower = tag.name.toLowerCase();
+      const component = componentRefName(tag.name);
+      if (component) emit(component, "value", tag.nameStart, tag.nameStart + tag.name.length);
+      const declared = [];
+      for (const attr of tag.attrs) {
+        const attrLower = attr.name.toLowerCase();
+        if (attrLower === "v-for" && attr.value !== void 0 && attr.valueStart !== void 0) {
+          const parsed = parseVFor(attr.value);
+          if (parsed) {
+            declared.push(...parsed.locals);
+            scanJsExpression(attr.value.slice(parsed.rhsStart), attr.valueStart + parsed.rhsStart, emit, isLocal);
+          } else {
+            scanJsExpression(attr.value, attr.valueStart, emit, isLocal);
+          }
+        } else if ((attrLower === "v-slot" || attrLower.startsWith("v-slot:") || attr.name.startsWith("#")) && attr.value !== void 0) {
+          parseBindingPattern(attr.value, declared);
+        }
+      }
+      const closesOnSelf = tag.selfClosing || VOID_ELEMENTS.has(lower);
+      frames.push({ tag: lower, names: declared });
+      for (const attr of tag.attrs) {
+        const name2 = attr.name;
+        const attrLower = name2.toLowerCase();
+        const bracket = /\[([^\]]+)\]/.exec(name2);
+        if (bracket) {
+          const inner = bracket[1];
+          const offset = attr.nameStart + bracket.index + 1;
+          scanJsExpression(inner, offset, emit, isLocal);
+        }
+        if (attrLower === "v-for" || attrLower === "v-slot" || attrLower.startsWith("v-slot:") || name2.startsWith("#")) continue;
+        if (attr.value === void 0 || attr.valueStart === void 0) continue;
+        if (name2.startsWith("@") || attrLower.startsWith("v-on:")) {
+          scanEventHandler(attr.value, attr.valueStart, emit, isLocal);
+        } else if (isExpressionAttrName(name2)) {
+          scanJsExpression(attr.value, attr.valueStart, emit, isLocal);
+        }
+      }
+      if (closesOnSelf) frames.pop();
+      pos = tag.end;
+      continue;
+    }
+    if (ch === "{" && source[pos + 1] === "{") {
+      const close = source.indexOf("}}", pos + 2);
+      if (close < 0 || close > end) {
+        pos += 2;
+        continue;
+      }
+      scanJsExpression(source.slice(pos + 2, close), pos + 2, emit, isLocal);
+      pos = close + 2;
+      continue;
+    }
+    pos++;
+  }
+  return drafts;
+}
+function buildLineStarts(source) {
+  const starts = [0];
+  for (let i2 = 0; i2 < source.length; i2++) {
+    if (source[i2] === "\n") starts.push(i2 + 1);
+  }
+  return starts;
+}
+function positionAt(starts, index) {
+  let low = 0;
+  let high = starts.length - 1;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (starts[mid] <= index) low = mid;
+    else high = mid - 1;
+  }
+  return { line: low + 1, column: index - starts[low] + 1 };
+}
+function extractVue(tree, source, path) {
+  const sfc = parseSfc(source);
+  const base = (scriptUsesTsx(sfc) ? tsxExtractor : typescriptExtractor).extract(tree, source);
+  const root = tree.rootNode;
+  const options = collectOptions(root, source);
+  const macros = collectMacros(root, source);
+  const componentName = resolveComponentName(macros.name ?? options.name, path);
+  let symbols = base.symbols;
+  let refs = base.refs;
+  let componentQName = "";
+  if (componentName) {
+    componentQName = componentName;
+    const existing = symbols.find((symbol2) => symbol2.container === "" && symbol2.name.toLowerCase() === componentName.toLowerCase());
+    if (existing) {
+      componentQName = existing.qualifiedName;
+      const existingQ = existing.qualifiedName;
+      const mapped = /* @__PURE__ */ new Map();
+      symbols = symbols.map((symbol2) => {
+        if (symbol2 === existing || symbol2.container === existingQ || symbol2.container.startsWith(`${existingQ}.`)) {
+          mapped.set(symbol2.qualifiedName, symbol2.qualifiedName);
+          return symbol2;
+        }
+        const qualifiedName = `${componentQName}.${symbol2.qualifiedName}`;
+        mapped.set(symbol2.qualifiedName, qualifiedName);
+        return { ...symbol2, container: symbol2.container ? `${componentQName}.${symbol2.container}` : componentQName, qualifiedName };
+      });
+      refs = refs.map((ref) => ({
+        ...ref,
+        container: remapContainer(ref.container, mapped, componentQName, existingQ)
+      }));
+    } else {
+      const mapped = /* @__PURE__ */ new Map();
+      const remapped = symbols.map((symbol2) => {
+        const qualifiedName = `${componentQName}.${symbol2.qualifiedName}`;
+        mapped.set(symbol2.qualifiedName, qualifiedName);
+        return { ...symbol2, container: symbol2.container ? `${componentQName}.${symbol2.container}` : componentQName, qualifiedName };
+      });
+      symbols = [componentSymbol(componentQName, source), ...remapped];
+      refs = refs.map((ref) => ({
+        ...ref,
+        container: remapContainer(ref.container, mapped, componentQName)
+      }));
+    }
+  }
+  const added = [];
+  const seen = new Set(symbols.map((symbol2) => `${symbol2.container.toLowerCase()}\0${symbol2.name.toLowerCase()}`));
+  const addMember = (decl) => {
+    const key = `${componentQName.toLowerCase()}\0${decl.name.toLowerCase()}`;
+    if (!decl.name || seen.has(key)) return;
+    seen.add(key);
+    const symbol2 = {
+      name: decl.name,
+      kind: decl.kind,
+      container: componentQName,
+      qualifiedName: componentQName ? `${componentQName}.${decl.name}` : decl.name,
+      range: decl.range,
+      signature: decl.signature,
+      ...decl.doc ? { doc: decl.doc } : {},
+      modifiers: decl.modifiers ?? []
+    };
+    symbols.push(symbol2);
+    added.push(symbol2);
+  };
+  for (const member of options.members) addMember(member);
+  for (const prop of macros.props) addMember(prop);
+  attributeMemberRefs(refs, added, componentQName);
+  const templateRefs = [];
+  if (sfc.template) {
+    const candidates = /* @__PURE__ */ new Set();
+    for (const symbol2 of symbols) candidates.add(symbol2.name);
+    if (componentName) candidates.add(componentName);
+    if (componentQName) candidates.add(componentQName);
+    for (const binding of collectImportBindings(root, source)) candidates.add(binding);
+    const lineStarts = buildLineStarts(source);
+    for (const draft of scanTemplate(source, sfc.template)) {
+      if (!candidates.has(draft.name)) continue;
+      templateRefs.push({
+        name: draft.name,
+        kind: draft.kind,
+        range: { start: positionAt(lineStarts, draft.start), end: positionAt(lineStarts, draft.end) },
+        receiver: draft.receiver,
+        container: componentQName
+      });
+    }
+  }
+  return { lang: "vue", package: "", symbols, refs: [...refs, ...templateRefs], imports: base.imports };
+}
+function remapContainer(container, mapped, componentQName, existingQ) {
+  if (container === "") return componentQName;
+  const known = mapped.get(container);
+  if (known !== void 0) return known;
+  if (existingQ && container === existingQ) return existingQ;
+  return `${componentQName}.${container}`;
+}
+var vueExtractor = {
+  lang: "vue",
+  extensions: ["vue"],
+  grammarFile: TS_GRAMMAR,
+  prepare(source) {
+    const sfc = parseSfc(source);
+    return { source: maskScripts(source, sfc.scripts), grammarFile: scriptUsesTsx(sfc) ? TSX_GRAMMAR : TS_GRAMMAR };
+  },
+  extract(tree, source, path) {
+    return extractVue(tree, source, path);
+  }
+};
+
 // src/extract/languages/index.ts
-var EXTRACTORS = [typescriptExtractor, tsxExtractor, javaExtractor, kotlinExtractor, pythonExtractor, goExtractor];
+var EXTRACTORS = [typescriptExtractor, tsxExtractor, vueExtractor, javaExtractor, kotlinExtractor, pythonExtractor, goExtractor];
 
 // src/extract/runtime.ts
 function resolveWasmLocation(override) {
@@ -41638,16 +42899,16 @@ var ExtractRuntime = class _ExtractRuntime {
     await initParserModule(location);
     return new _ExtractRuntime(location);
   }
-  async language(extractor) {
-    let language = this.languages.get(extractor.grammarFile);
+  async language(grammarFile) {
+    let language = this.languages.get(grammarFile);
     if (!language) {
-      language = await Language.load(join8(this.location.grammarDir, extractor.grammarFile));
-      this.languages.set(extractor.grammarFile, language);
+      language = await Language.load(join8(this.location.grammarDir, grammarFile));
+      this.languages.set(grammarFile, language);
     }
     return language;
   }
-  async parse(extractor, source) {
-    this.parser.setLanguage(await this.language(extractor));
+  async parse(extractor, source, grammarFile = extractor.grammarFile) {
+    this.parser.setLanguage(await this.language(grammarFile));
     const tree = this.parser.parse(source);
     if (!tree) throw new Error(`tree-sitter could not parse ${extractor.lang} source`);
     return tree;
@@ -41657,10 +42918,11 @@ var ExtractRuntime = class _ExtractRuntime {
    * The tree lives in WASM memory and must be freed explicitly: trees that are never deleted grow the
    * heap by roughly 30x the source size until the module aborts (every later parse then fails).
    */
-  async indexSource(extractor, source) {
-    const tree = await this.parse(extractor, source);
+  async indexSource(extractor, source, path) {
+    const prepared = extractor.prepare?.(source);
+    const tree = await this.parse(extractor, prepared?.source ?? source, prepared?.grammarFile);
     try {
-      return extractor.extract(tree, source);
+      return extractor.extract(tree, source, path);
     } finally {
       tree.delete();
     }
@@ -42425,7 +43687,7 @@ async function indexFiles(files, engineFactory = engine) {
             throw error62;
           }
         }
-        data = await treeSitter.indexSource(extractor, text);
+        data = await treeSitter.indexSource(extractor, text, file2.absPath);
       }
       results.push({
         fileId: file2.fileId,
@@ -43897,7 +45159,7 @@ function visibilityScore(store, ref, candidate, context, cache2) {
 function matchesModulePath(context, candidateContext, module2) {
   if (module2.startsWith(".")) {
     const base = posix.normalize(posix.join(dirname9(context.file), module2));
-    return withExtensions(base).includes(candidateContext.file) || ["/index.ts", "/index.tsx", "/index.js", "/index.jsx"].some((index) => `${base}${index}` === candidateContext.file);
+    return withExtensions(base).includes(candidateContext.file) || ["/index.ts", "/index.tsx", "/index.js", "/index.jsx", "/index.vue"].some((index) => `${base}${index}` === candidateContext.file);
   }
   const fileSegments = candidateContext.file.split("/").filter(Boolean);
   const tail = module2.split("/").filter(Boolean);
@@ -43907,7 +45169,7 @@ function matchesModulePath(context, candidateContext, module2) {
   return dotted.length > 0 && dotted.every((segment, index) => fileStem[fileStem.length - dotted.length + index] === segment);
 }
 function withExtensions(base) {
-  return ["", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".mts", ".cts"].map((extension) => `${base}${extension}`);
+  return ["", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".mts", ".cts", ".vue"].map((extension) => `${base}${extension}`);
 }
 function topTypeName(candidate, pkg) {
   let container = candidate.container;
@@ -44868,7 +46130,7 @@ function clamp(value, min, max) {
 }
 
 // src/mcp/main.ts
-var VERSION = true ? "0.7.2" : "0.1.0-dev";
+var VERSION = true ? "0.8.0" : "0.1.0-dev";
 async function main() {
   const args2 = process.argv.slice(2);
   if (args2[0] === "hook") {

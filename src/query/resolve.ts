@@ -258,7 +258,7 @@ function matchesModulePath(context: RefContext, candidateContext: RefContext, mo
     const base = posix.normalize(posix.join(dirname(context.file), module));
     return (
       withExtensions(base).includes(candidateContext.file) ||
-      ["/index.ts", "/index.tsx", "/index.js", "/index.jsx"].some((index) => `${base}${index}` === candidateContext.file)
+      ["/index.ts", "/index.tsx", "/index.js", "/index.jsx", "/index.vue"].some((index) => `${base}${index}` === candidateContext.file)
     );
   }
   const fileSegments = candidateContext.file.split("/").filter(Boolean);
@@ -271,7 +271,7 @@ function matchesModulePath(context: RefContext, candidateContext: RefContext, mo
 }
 
 function withExtensions(base: string): string[] {
-  return ["", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".mts", ".cts"].map((extension) => `${base}${extension}`);
+  return ["", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".mts", ".cts", ".vue"].map((extension) => `${base}${extension}`);
 }
 
 /** Name of the top-level type a declaration belongs to (`Bar` for `com.foo.Bar.Inner.m`), or the declaration itself. */

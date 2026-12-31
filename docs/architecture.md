@@ -23,7 +23,8 @@ src/config         按项目开关（settings.json：zcodeProjects + projects �
 src/projects       ZCode 项目库只读解析（projects / project_roots）、项目上下文解析、登记表（projects.jsonl）
    │ 依赖
 src/extract        tree-sitter 运行时与各语言提取器（纯函数：tree + source → FileIndexData）；
-                   文档提取器 documents.ts（Markdown/MDX 按 ATX 标题切节、txt 整文件一节，纯文本处理不依赖 tree-sitter）
+                   vue.ts 通过 prepare 钩子把 <template>/<style> 等屏蔽为等长空白后复用 TS/TSX 语法解析脚本，
+                   再独立扫描模板引用；文档提取器 documents.ts（Markdown/MDX 按 ATX 标题切节、txt 整文件一节，纯文本处理不依赖 tree-sitter）
 src/util           路径、日志、原子写
 ```
 
@@ -119,7 +120,7 @@ indexing (runIndexing)
 不做类型检查，按名字 + 作用域规则打分：
 
 - 同文件 +8；receiver 与声明容器同名 +4；方法 / 函数 +1。
-- 语言家族可见性：Java/Kotlin 同包或显式 import 可见，否则 −100；Go 同目录可见、import 可见、未导出不可见；TS/JS/Python 相对 / 路径 import 匹配 +5、同目录 +2。
+- 语言家族可见性：Java/Kotlin 同包或显式 import 可见，否则 −100；Go 同目录可见、import 可见、未导出不可见；TS/JS/Vue/Python 相对 / 路径 import 匹配 +5、同目录 +2。
 - 得分最高的声明为解析结果；差距不足时多个候选并列并给出 `confidence`。
 
 Java 方法调用优先按声明查找。在字段所属文件解析类型，检查显式导入、同包和通配导入，再沿 `extends` / `implements` 查找最近的声明。继承遍历按类型去重，最多访问 64 个类型。已知字段的类型或外部基类找不到时，不将同名方法作为确定调用。无法推断的接收者表达式只能产生低置信候选。静态索引不做完整的重载选择或运行时分派。
@@ -151,7 +152,7 @@ Java 方法调用优先按声明查找。在字段所属文件解析类型，检
 
 | IntelliJ | 本插件 |
 | --- | --- |
-| `FileBasedIndex` 扩展 + `DataIndexer.map(FileContent)` | `LanguageExtractor.extract(tree, source)` |
+| `FileBasedIndex` 扩展 + `DataIndexer.map(FileContent)` | `LanguageExtractor.prepare(source)`（可选，`.vue` 屏蔽）+ `extract(tree, source, path)` |
 | 可索引文件集（`IndexableFileSet`，排除规则） | `git ls-files` + 扩展名 + 大小 / 二进制过滤 |
 | `IndexingStamp` / `ChangedFilesCollector` 增量 | size/mtime stamp 差分 + 查询触碰文件的即时 stat 校验 |
 | dumb mode / `ensureUpToDate` | `ensureFresh`：小批量同步补齐，大批量后台 + partial |
