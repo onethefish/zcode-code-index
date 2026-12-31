@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { readSummaryCache } from "../index/summary.js";
 import { resolveProjectForRoot, type ResolvedProject } from "../projects/context.js";
 import { writeFileAtomicSync } from "../util/atomic.js";
 import { projectKey } from "../util/paths.js";
@@ -229,18 +230,24 @@ function disabledContext(): string {
   return "[code-index] The code index is disabled for this workspace by the user (Index Manager in ZCode). Do not use code-index tools here; use normal grep, file search, Read or Explore instead.";
 }
 
-function indexReady(project: ResolvedProject, dataDir: string | undefined): boolean {
-  return Boolean(dataDir && existsSync(join(dataDir, "projects", project.indexKey, "index.sqlite")));
+function indexHint(project: ResolvedProject, dataDir: string | undefined): string | undefined {
+  const dir = dataDir && join(dataDir, "projects", project.indexKey);
+  if (!dir || !existsSync(join(dir, "index.sqlite"))) return "No index yet. Check index.partial on results.";
+  // Opening SQLite creates the file before the first scan has discovered any sources.
+  const summary = readSummaryCache(dir);
+  if (!summary || !summary.filesIndexed || summary.filesPending) return "Index may be partial. Check index.partial on results.";
+  return undefined;
 }
 
 function sessionContext(project: ResolvedProject, dataDir: string | undefined): string {
-  const state = indexReady(project, dataDir) ? "Workspace index is available." : "Index building, results may be partial.";
+  const state = indexHint(project, dataDir) ?? "Workspace index is available.";
   return `[code-index] ${state} ${TOOL_POINTER}`;
 }
 
 function promptContext(project: ResolvedProject, dataDir: string, symbols: boolean, docs: boolean, flow: boolean): string {
   const parts = ["[code-index]"];
-  if (!indexReady(project, dataDir)) parts.push("Index building, check partial results.");
+  const hint = indexHint(project, dataDir);
+  if (hint) parts.push(hint);
   if (flow) {
     parts.push("Reuse evidence. Find entry via search_symbol or search_text. For edges alone use analyze_calls (depth 1, maxNodes 12). For source + callees use read_symbol with includeCalls. Stop once the main path answers the question. Cite file:line.");
   } else if (symbols) {

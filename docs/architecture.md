@@ -49,18 +49,23 @@ src/util           路径、日志、原子写
 ## 事件顺序
 
 ```
-open()
+扩展激活 / workbench.onDidChange
+  ├─ 获取可见会话的工作目录，按项目去重，焦点项目优先
+  ├─ 宿主只提供 visibleSessions 时，每隔约 2 秒检查一次可见会话
+  └─ 新出现或布局变化的已启用项目依次执行后台更新，复用管理面板的任务
+
+MCP 启动 / 每隔约 2 秒维护 / 工具调用 → 串行检查
+  ├─ 解析当前项目、源文件夹和项目级开关，处理 control.json 删除请求
+  ├─ 停用或仍待删除 → 关闭流水线并跳过建库
+  └─ 启用 → 打开或复用流水线，源文件夹变化时按新布局重新打开
+
+open()（扩展和 MCP 共用）
   ├─ 校验 index_version，不符则 clear()
   ├─ 上一进程失败的文件重置为 pending（每进程一次）
   └─ scheduleScan()                         ── 后台立即开始预热
 
 tool call
-  ├─ runtime.pipelineForTool()
-  │    ├─ 解析项目上下文：工作目录 → ZCode 项目（全部源文件夹 / 项目级开关）或独立文件夹
-  │    ├─ 项目源文件夹 / 主源文件夹变化 → 关闭旧流水线，按新布局惰性重建
-  │    ├─ 应用 control.json（删除请求 → 关闭流水线、删除索引文件）
-  │    ├─ 项目被关闭 → 关闭流水线并返回 null → 工具返回 state: "disabled"
-  │    └─ 开启 → 惰性 open()（首次调用才打开）
+  ├─ runtime.pipelineForTool() → 执行上述串行检查，停用时返回 state: "disabled"
   └─ ensureFresh()
        ├─ 扫描到期 → scheduleScan()；已有扫描在跑 → 等它结束
        ├─ pending ≤ 2000 → waitUntilComplete（查询前补齐）
@@ -107,7 +112,7 @@ indexing (runIndexing)
 | `imports` | file_id → module、items | (file_id, module) |
 | `doc_sections` | 文档章节：title/title_lower、path/path_lower（标题面包屑）、level、line、end_line、content_start_line、content/content_lower | (file_id, line) |
 
-0.7.1 沿用 0.7.0 的 `INDEX_VERSION = "3"`。索引格式版本变化时自动重建项目索引。来自同一模块的多条 import 在写入前合并。
+0.7.2 沿用 0.7.0 的 `INDEX_VERSION = "3"`。索引格式版本变化时自动重建项目索引。来自同一模块的多条 import 在写入前合并。
 
 ## 引用解析（查询时）
 

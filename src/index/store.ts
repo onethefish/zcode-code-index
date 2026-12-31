@@ -190,6 +190,11 @@ export class IndexStore {
     this.db.close();
   }
 
+  /** Changes only when another SQLite connection commits to this database. */
+  dataVersion(): number {
+    return Number(this.db.prepare("PRAGMA data_version").get()!.data_version);
+  }
+
   /** Folds the WAL back into the database file; a busy result (other process reading) is fine, the next run retries. */
   checkpoint(): void {
     try {

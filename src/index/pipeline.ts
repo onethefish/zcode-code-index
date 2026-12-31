@@ -110,6 +110,7 @@ export class IndexPipeline {
   private running: Promise<void> | null = null;
   private indexing: IndexingProgress | null = null;
   private lockHeld = false;
+  private dataVersion: number;
   private counters: Counters = { files: 0, indexed: 0, pending: 0, failed: 0, symbols: 0, refs: 0, sections: 0 };
   private scannedAt: number | null = null;
   private indexedAt: number | null = null;
@@ -130,6 +131,7 @@ export class IndexPipeline {
     this.exclude = options.exclude;
     this.log = options.log ?? noopLogger;
     this.store = new IndexStore(options.storePath);
+    this.dataVersion = this.store.dataVersion();
     this.workerCount = options.workerCount ?? WorkerPool.defaultSize();
     this.pool = new WorkerPool(options.workerPath ?? WorkerPool.workerPathBeside(import.meta.url), this.workerCount, this.log);
     this.indexedAt = Number(this.store.getMeta("indexed_at")) || null;
@@ -363,11 +365,13 @@ export class IndexPipeline {
   async ensureFresh(options: { maxWaitMs?: number } = {}) {
     const started = Date.now();
     const maxWaitMs = options.maxWaitMs ?? 5_000;
+    this.refreshPeerProgress();
     if (this.scanDue()) this.scheduleScan();
     // A scan that is already running decides what is pending, so wait for it before judging.
     if (this.scanning) await this.scanning;
     if (this.counters.pending > 0 && this.counters.pending <= SYNC_UPDATE_THRESHOLD) {
       await this.waitUntilComplete(Math.max(0, maxWaitMs - (Date.now() - started)));
+      this.refreshPeerProgress();
     }
     return this.status();
   }
@@ -435,8 +439,20 @@ export class IndexPipeline {
     await this.waitUntilIdle(15_000);
     await this.pool.terminate();
     this.releaseLock();
+    this.refreshPeerProgress();
     this.store.close();
     this.publishSummary(true);
+  }
+
+  /** The extension and a session can warm the same index. Keep the local cache
+   * in sync without recounting large tables on every query or closing over stale totals. */
+  private refreshPeerProgress(): void {
+    const version = this.store.dataVersion();
+    if (version === this.dataVersion) return;
+    this.loadCounters();
+    this.indexedAt = Number(this.store.getMeta("indexed_at")) || null;
+    this.dataVersion = version;
+    if (this.scan && this.scan.files.length !== this.counters.files) this.scannedAt = null;
   }
 
   private loadCounters(): void {
@@ -516,6 +532,7 @@ export class IndexPipeline {
     this.counters.refs -= removedCounts.refs;
     this.counters.sections -= removedCounts.sections;
     this.counters.pending = this.store.pendingCount();
+    this.refreshPeerProgress();
     this.publishSummary(true);
     this.log.info("scan complete", {
       via: scan.via,

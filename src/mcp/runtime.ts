@@ -1,4 +1,6 @@
-import { join } from "node:path";
+import { statSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { clearControlCommand, deleteIndexFiles, readControlCommand } from "../index/control.js";
 import { IndexPipeline } from "../index/pipeline.js";
 import { resolveProjectForRoot, projectIndexSignature, type ResolvedProject } from "../projects/context.js";
@@ -16,7 +18,7 @@ export interface RuntimeOptions {
  * Owns the optional index pipeline of one MCP session. A session belongs to a ZCode
  * project (which may have several source folders); the project-level switch decides
  * whether indexing runs, and the pipeline covers every source folder of the project.
- * The pipeline is opened lazily on the first tool call and closed again when the
+ * The pipeline starts in the background with the session and closes when the
  * user switches the project off or requests a delete from the Index Manager console.
  * All state transitions are serialized so tool calls and background maintenance
  * cannot open/close the database at the same time.
@@ -29,7 +31,6 @@ export class ProjectRuntime {
   private queue: Promise<unknown> = Promise.resolve();
   private timer: NodeJS.Timeout | null = null;
   private disposed = false;
-  private handledControlId: string | null = null;
 
   constructor(
     readonly root: string,
@@ -52,6 +53,8 @@ export class ProjectRuntime {
   /** Periodically picks up setting changes, project-root edits and delete requests. */
   startWatching(): void {
     if (this.timer || this.disposed) return;
+    // Do not wait for tools/call (or block the MCP handshake on a cold scan).
+    void this.maintain();
     this.timer = setInterval(() => {
       void this.maintain();
     }, MAINTAIN_INTERVAL_MS);
@@ -64,36 +67,31 @@ export class ProjectRuntime {
 
   /** Returns the open pipeline when indexing is enabled for this project, else null. */
   pipelineForTool(): Promise<IndexPipeline | null> {
-    return this.serialize(async () => {
-      const resolved = this.resolve();
-      this.resolution = resolved;
-      await this.applyControl(resolved);
-      if (!resolved.enabled) {
-        await this.closePipeline();
-        return null;
-      }
-      if (this.pipeline && this.pipelineConfig !== projectIndexSignature(resolved)) {
-        await this.closePipeline();
-      }
-      return this.openPipeline(resolved);
-    });
+    return this.serialize(() => this.reconcile(false));
   }
 
-  /** Runs maintenance work (safe to call repeatedly, used by the timer and tests). */
+  private async reconcile(background: boolean): Promise<IndexPipeline | null> {
+    if (this.disposed) return null;
+    const resolved = this.resolve();
+    this.resolution = resolved;
+    if (!(await this.applyControl(resolved))) return null;
+    if (!resolved.enabled || (this.pipeline && this.pipelineConfig !== projectIndexSignature(resolved))) {
+      await this.closePipeline();
+    }
+    if (this.disposed || !resolved.enabled) return null;
+    if (background && !this.pipeline) {
+      // A host probing MCP capabilities without a workspace can inherit a generic cwd.
+      if (!resolved.projectId && (resolved.root === homedir() || dirname(resolved.root) === resolved.root)) return null;
+      if (!statSync(resolved.root, { throwIfNoEntry: false })?.isDirectory()) return null;
+    }
+    return this.openPipeline(resolved);
+  }
+
+  /** Warm up at startup, on re-enable and on changes to the project's source folders. */
   async maintain(): Promise<void> {
     if (this.disposed) return;
     try {
-      await this.serialize(async () => {
-        const resolved = this.resolve();
-        this.resolution = resolved;
-        await this.applyControl(resolved);
-        if (!resolved.enabled) {
-          await this.closePipeline();
-        } else if (this.pipeline && this.pipelineConfig !== projectIndexSignature(resolved)) {
-          // The project's source folders changed: reopen with the new layout on the next call.
-          await this.closePipeline();
-        }
-      });
+      await this.serialize(() => this.reconcile(true));
     } catch (error) {
       this.log.warn("runtime maintenance failed", { error: describe(error) });
     }
@@ -178,19 +176,19 @@ export class ProjectRuntime {
     }
   }
 
-  private async applyControl(resolved: ResolvedProject): Promise<void> {
+  private async applyControl(resolved: ResolvedProject): Promise<boolean> {
     const projectDir = join(this.dataDir, "projects", resolved.indexKey);
     const command = readControlCommand(projectDir);
-    if (!command || command.id === this.handledControlId) return;
+    if (!command) return true;
     this.log.info("applying index control request", { id: command.id, action: command.action });
     await this.closePipeline();
     const result = deleteIndexFiles(projectDir);
     if (!result.ok) {
       this.log.warn("control request could not remove every index file", { error: result.error });
-      return;
+      return false;
     }
     clearControlCommand(projectDir, command.id);
-    this.handledControlId = command.id;
+    return !readControlCommand(projectDir);
   }
 }
 

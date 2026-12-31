@@ -30,7 +30,7 @@ export function zcodeProjectDbPath(): string {
   return join(homedir(), ".zcode", "v2", "tasks-index.sqlite");
 }
 
-let cache: { path: string; mtimeMs: number; size: number; projects: ZcodeProject[] } | undefined;
+let cache: { path: string; stamp: string; projects: ZcodeProject[] } | undefined;
 
 export function clearZcodeProjectsCache(): void {
   cache = undefined;
@@ -42,14 +42,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Reads active local projects with their source folders; missing/corrupt databases yield []. */
 export function readZcodeProjects(dbPath: string = zcodeProjectDbPath()): ZcodeProject[] {
-  let info: { mtimeMs: number; size: number };
+  let stamp: string;
   try {
     const stat = statSync(dbPath);
-    info = { mtimeMs: stat.mtimeMs, size: stat.size };
+    // A project opened in a running desktop app can live only in the WAL until checkpoint.
+    const wal = statSync(`${dbPath}-wal`, { throwIfNoEntry: false });
+    stamp = `${stat.mtimeMs}:${stat.size}:${wal?.mtimeMs ?? 0}:${wal?.size ?? 0}`;
   } catch {
     return [];
   }
-  if (cache && cache.path === dbPath && cache.mtimeMs === info.mtimeMs && cache.size === info.size) {
+  if (cache && cache.path === dbPath && cache.stamp === stamp) {
     return cache.projects;
   }
 
@@ -96,7 +98,7 @@ export function readZcodeProjects(dbPath: string = zcodeProjectDbPath()): ZcodeP
       }
     }
     const projects = [...byId.values()];
-    cache = { path: dbPath, ...info, projects };
+    cache = { path: dbPath, stamp, projects };
     return projects;
   } catch {
     return [];

@@ -5,7 +5,7 @@ import { join as join13 } from "node:path";
 
 // src/admin/service.ts
 import { readdirSync, statSync as statSync4 } from "node:fs";
-import { basename as basename2, join as join12 } from "node:path";
+import { basename as basename2, isAbsolute as isAbsolute4, join as join12 } from "node:path";
 import { Worker as Worker2 } from "node:worker_threads";
 
 // src/config/project-settings.ts
@@ -118,6 +118,10 @@ function projectEnabledFromSettings(settings, projectId, rootKeys) {
   const entries = rootKeys.map((key) => settings.projects[key]).filter((entry) => Boolean(entry));
   if (entries.length > 0) return entries.every((entry) => entry.enabled !== false);
   return true;
+}
+function isProjectEnabledFor(dataDir, projectId, rootKeys) {
+  if (!dataDir) return true;
+  return projectEnabledFromSettings(readSettings(dataDir), projectId, rootKeys);
 }
 function setProjectEnabledFor(dataDir, target, enabled) {
   const settings = readSettings(dataDir);
@@ -7372,6 +7376,10 @@ var IndexStore = class {
     this.checkpoint();
     this.db.close();
   }
+  /** Changes only when another SQLite connection commits to this database. */
+  dataVersion() {
+    return Number(this.db.prepare("PRAGMA data_version").get().data_version);
+  }
   /** Folds the WAL back into the database file; a busy result (other process reading) is fine, the next run retries. */
   checkpoint() {
     try {
@@ -8448,6 +8456,7 @@ var IndexPipeline = class _IndexPipeline {
   running = null;
   indexing = null;
   lockHeld = false;
+  dataVersion;
   counters = { files: 0, indexed: 0, pending: 0, failed: 0, symbols: 0, refs: 0, sections: 0 };
   scannedAt = null;
   indexedAt = null;
@@ -8467,6 +8476,7 @@ var IndexPipeline = class _IndexPipeline {
     this.exclude = options.exclude;
     this.log = options.log ?? noopLogger;
     this.store = new IndexStore(options.storePath);
+    this.dataVersion = this.store.dataVersion();
     this.workerCount = options.workerCount ?? WorkerPool.defaultSize();
     this.pool = new WorkerPool(options.workerPath ?? WorkerPool.workerPathBeside(import.meta.url), this.workerCount, this.log);
     this.indexedAt = Number(this.store.getMeta("indexed_at")) || null;
@@ -8679,10 +8689,12 @@ var IndexPipeline = class _IndexPipeline {
   async ensureFresh(options = {}) {
     const started = Date.now();
     const maxWaitMs = options.maxWaitMs ?? 5e3;
+    this.refreshPeerProgress();
     if (this.scanDue()) this.scheduleScan();
     if (this.scanning) await this.scanning;
     if (this.counters.pending > 0 && this.counters.pending <= SYNC_UPDATE_THRESHOLD) {
       await this.waitUntilComplete(Math.max(0, maxWaitMs - (Date.now() - started)));
+      this.refreshPeerProgress();
     }
     return this.status();
   }
@@ -8742,8 +8754,19 @@ var IndexPipeline = class _IndexPipeline {
     await this.waitUntilIdle(15e3);
     await this.pool.terminate();
     this.releaseLock();
+    this.refreshPeerProgress();
     this.store.close();
     this.publishSummary(true);
+  }
+  /** The extension and a session can warm the same index. Keep the local cache
+   * in sync without recounting large tables on every query or closing over stale totals. */
+  refreshPeerProgress() {
+    const version = this.store.dataVersion();
+    if (version === this.dataVersion) return;
+    this.loadCounters();
+    this.indexedAt = Number(this.store.getMeta("indexed_at")) || null;
+    this.dataVersion = version;
+    if (this.scan && this.scan.files.length !== this.counters.files) this.scannedAt = null;
   }
   loadCounters() {
     const counts = this.store.counts();
@@ -8816,6 +8839,7 @@ var IndexPipeline = class _IndexPipeline {
     this.counters.refs -= removedCounts.refs;
     this.counters.sections -= removedCounts.sections;
     this.counters.pending = this.store.pendingCount();
+    this.refreshPeerProgress();
     this.publishSummary(true);
     this.log.info("scan complete", {
       via: scan.via,
@@ -9083,68 +9107,30 @@ function mergeScans(scans, roots, multiRoot, started) {
   return { files, others, tooLarge, via: viaGit ? "git" : "walk", durationMs: Date.now() - started };
 }
 
-// src/projects/registry.ts
-import { readFileSync as readFileSync5 } from "node:fs";
-import { join as join10 } from "node:path";
-var REGISTRY_FILE = "projects.jsonl";
-function registryPath(dataDir) {
-  return join10(dataDir, REGISTRY_FILE);
-}
-function parseEntry(line) {
-  try {
-    const raw = JSON.parse(line);
-    if (typeof raw !== "object" || raw === null) return void 0;
-    const value = raw;
-    if (typeof value.key !== "string" || typeof value.root !== "string" || !value.key || !value.root) return void 0;
-    return {
-      key: value.key,
-      root: value.root,
-      label: typeof value.label === "string" && value.label ? value.label : projectLabel(value.root),
-      ...typeof value.lastOpened === "string" ? { lastOpened: value.lastOpened } : {}
-    };
-  } catch {
-    return void 0;
-  }
-}
-function readRegistry(dataDir) {
-  let text = "";
-  try {
-    text = readFileSync5(registryPath(dataDir), "utf8");
-  } catch {
-    return [];
-  }
-  const byKey = /* @__PURE__ */ new Map();
-  for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
-    const entry = parseEntry(line);
-    if (entry) byKey.set(entry.key, entry);
-  }
-  return [...byKey.values()];
-}
-
 // src/projects/zcode-projects.ts
 import { statSync as statSync3 } from "node:fs";
 import { homedir } from "node:os";
-import { join as join11 } from "node:path";
+import { join as join10 } from "node:path";
 import { DatabaseSync as DatabaseSync3 } from "node:sqlite";
 function zcodeProjectDbPath() {
   const override = process.env.ZCODE_CODE_INDEX_PROJECT_DB?.trim();
   if (override) return override;
-  return join11(homedir(), ".zcode", "v2", "tasks-index.sqlite");
+  return join10(homedir(), ".zcode", "v2", "tasks-index.sqlite");
 }
 var cache;
 function isRecord2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function readZcodeProjects(dbPath = zcodeProjectDbPath()) {
-  let info2;
+  let stamp;
   try {
     const stat2 = statSync3(dbPath);
-    info2 = { mtimeMs: stat2.mtimeMs, size: stat2.size };
+    const wal = statSync3(`${dbPath}-wal`, { throwIfNoEntry: false });
+    stamp = `${stat2.mtimeMs}:${stat2.size}:${wal?.mtimeMs ?? 0}:${wal?.size ?? 0}`;
   } catch {
     return [];
   }
-  if (cache && cache.path === dbPath && cache.mtimeMs === info2.mtimeMs && cache.size === info2.size) {
+  if (cache && cache.path === dbPath && cache.stamp === stamp) {
     return cache.projects;
   }
   let db;
@@ -9188,7 +9174,7 @@ function readZcodeProjects(dbPath = zcodeProjectDbPath()) {
       }
     }
     const projects = [...byId.values()];
-    cache = { path: dbPath, ...info2, projects };
+    cache = { path: dbPath, stamp, projects };
     return projects;
   } catch {
     return [];
@@ -9203,6 +9189,22 @@ function rootCompareKey(root) {
   const normalized = toPosix(normalizeRoot(root)).replace(/\/+$/, "");
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
+function findZcodeProjectByRoot(root, dbPath = zcodeProjectDbPath()) {
+  const target = rootCompareKey(root);
+  let best;
+  for (const project of readZcodeProjects(dbPath)) {
+    let score = 0;
+    for (const entry of project.roots) {
+      if (rootCompareKey(entry.rootPath) !== target) continue;
+      score = Math.max(score, entry.isPrimary ? 2 : 1);
+    }
+    if (score === 0) continue;
+    if (!best || score > best.score || score === best.score && project.updatedAt > best.project.updatedAt) {
+      best = { project, score };
+    }
+  }
+  return best?.project;
+}
 function orderedProjectRoots(project) {
   const seen = /* @__PURE__ */ new Set();
   return project.roots.slice().sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary) || a.position - b.position || a.rootPath.localeCompare(b.rootPath)).filter((entry) => {
@@ -9211,6 +9213,106 @@ function orderedProjectRoots(project) {
     seen.add(key);
     return true;
   }).map((entry) => ({ root: normalizeRoot(entry.rootPath), isPrimary: entry.isPrimary }));
+}
+
+// src/projects/context.ts
+function resolveProjectForRoot(root, dataDir, options = {}) {
+  const normalized = normalizeRoot(root);
+  const project = findZcodeProjectByRoot(normalized, options.projectDbPath);
+  if (project) {
+    const ordered = orderedProjectRoots(project);
+    if (ordered.length > 0) {
+      const primary = ordered.find((entry) => entry.isPrimary)?.root ?? ordered[0].root;
+      const roots = [primary, ...ordered.map((entry) => entry.root).filter((entry) => entry !== primary)];
+      const rootKeys = roots.map((entry) => projectKey(entry));
+      return {
+        root: normalized,
+        rootKey: projectKey(normalized),
+        projectId: project.id,
+        name: project.name,
+        primaryRoot: primary,
+        roots,
+        // Index directories stay keyed by the primary source folder (matching the
+        // session working directory and existing 0.1/0.2 data); additional roots live
+        // in the same database as absolute paths.
+        indexKey: projectKey(primary),
+        enabled: isProjectEnabledFor(dataDir, project.id, rootKeys)
+      };
+    }
+  }
+  const rootKey = projectKey(normalized);
+  return {
+    root: normalized,
+    rootKey,
+    projectId: null,
+    name: projectLabel(normalized),
+    primaryRoot: null,
+    roots: [normalized],
+    indexKey: rootKey,
+    enabled: isProjectEnabledFor(dataDir, null, [rootKey])
+  };
+}
+function projectIndexSignature(resolved) {
+  return `${resolved.indexKey}
+${resolved.primaryRoot ?? ""}
+${resolved.roots.join("\n")}`;
+}
+
+// src/projects/registry.ts
+import { readFileSync as readFileSync5 } from "node:fs";
+import { join as join11 } from "node:path";
+var REGISTRY_FILE = "projects.jsonl";
+function registryPath(dataDir) {
+  return join11(dataDir, REGISTRY_FILE);
+}
+function parseEntry(line) {
+  try {
+    const raw = JSON.parse(line);
+    if (typeof raw !== "object" || raw === null) return void 0;
+    const value = raw;
+    if (typeof value.key !== "string" || typeof value.root !== "string" || !value.key || !value.root) return void 0;
+    return {
+      key: value.key,
+      root: value.root,
+      label: typeof value.label === "string" && value.label ? value.label : projectLabel(value.root),
+      ...typeof value.lastOpened === "string" ? { lastOpened: value.lastOpened } : {}
+    };
+  } catch {
+    return void 0;
+  }
+}
+function readRegistry(dataDir) {
+  let text = "";
+  try {
+    text = readFileSync5(registryPath(dataDir), "utf8");
+  } catch {
+    return [];
+  }
+  const byKey = /* @__PURE__ */ new Map();
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    const entry = parseEntry(line);
+    if (entry) byKey.set(entry.key, entry);
+  }
+  return [...byKey.values()];
+}
+function registerProjectSync(dataDir, root) {
+  const normalized = normalizeRoot(root);
+  const key = projectKey(normalized);
+  const entry = {
+    key,
+    root: normalized,
+    label: projectLabel(normalized),
+    lastOpened: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  try {
+    const kept = readRegistry(dataDir).filter((item) => item.key !== key);
+    const lines = [...kept.map((item) => JSON.stringify(item)), JSON.stringify(entry)];
+    writeFileAtomicSync(registryPath(dataDir), `${lines.join("\n")}
+`);
+  } catch {
+  }
+  return entry;
 }
 
 // src/admin/service.ts
@@ -9251,6 +9353,10 @@ var IndexAdminService = class {
   syncSummaryMaxBytes;
   jobs = /* @__PURE__ */ new Map();
   lastJobs = /* @__PURE__ */ new Map();
+  workspaces = [];
+  visible = /* @__PURE__ */ new Map();
+  warming = false;
+  disposed = false;
   summaryWorker = null;
   summaryQueue = [];
   summaryInFlight = null;
@@ -9262,6 +9368,46 @@ var IndexAdminService = class {
     this.projectDbPath = options.projectDbPath;
     this.summaryWorkerPath = options.summaryWorkerPath;
     this.syncSummaryMaxBytes = options.syncSummaryMaxBytes ?? SUMMARY_SYNC_MAX_BYTES;
+  }
+  /** One update per visible project, even when several sessions show different roots of it. */
+  setVisibleWorkspaces(workspaces) {
+    if (this.disposed) return;
+    this.workspaces = workspaces;
+    const next = /* @__PURE__ */ new Map();
+    for (const { root } of [...workspaces].sort((a, b) => Number(!!b.focused) - Number(!!a.focused))) {
+      if (!isAbsolute4(root) || !isDirectory(root)) continue;
+      const project = resolveProjectForRoot(root, this.dataDir, { projectDbPath: this.projectDbPath });
+      if (!project.enabled || next.has(project.indexKey)) continue;
+      const previous = this.visible.get(project.indexKey);
+      const signature = projectIndexSignature(project);
+      next.set(project.indexKey, { root, signature, pending: previous?.signature !== signature || previous.pending });
+    }
+    this.visible = next;
+    if (!this.warming) void this.warmVisibleProjects();
+  }
+  /** Serialize automatic jobs so opening multiple tabs does not spawn a worker pool per tab. */
+  async warmVisibleProjects() {
+    this.warming = true;
+    try {
+      for (; ; ) {
+        const item = [...this.visible.values()].find((entry) => entry.pending);
+        if (!item) return;
+        item.pending = false;
+        try {
+          const project = resolveProjectForRoot(item.root, this.dataDir, { projectDbPath: this.projectDbPath });
+          if (!project.enabled || !isDirectory(item.root) || readControlCommand(projectDirOf(this.dataDir, project.indexKey))) continue;
+          if (!project.projectId) registerProjectSync(this.dataDir, item.root);
+          const key = project.projectId ? `zcode:${project.projectId}` : `folder:${project.indexKey}`;
+          this.log.info("warming visible project", { key });
+          this.startUpdate(key);
+          await this.jobs.get(key)?.done;
+        } catch (error) {
+          this.log.warn("visible project warm-up failed", { root: item.root, error: describe5(error) });
+        }
+      }
+    } finally {
+      this.warming = false;
+    }
   }
   /**
    * Statistics for the panel: reads the small summary cache or summarizes small
@@ -9546,6 +9692,7 @@ var IndexAdminService = class {
       setProjectEnabledFor(this.dataDir, { projectId: null, roots: [entry.roots[0].root] }, enabled);
     }
     if (!enabled) await this.cancelJob(entry.key);
+    this.setVisibleWorkspaces(this.workspaces);
     return { key: entry.key, enabled };
   }
   startUpdate(key) {
@@ -9595,6 +9742,9 @@ var IndexAdminService = class {
     return { key: entry.key, deleted: false, pending: true, error: result.error };
   }
   async dispose() {
+    this.disposed = true;
+    this.visible.clear();
+    this.workspaces = [];
     for (const job of this.jobs.values()) job.cancelled = true;
     this.summaryQueue.length = 0;
     const worker = this.summaryWorker;
@@ -9684,7 +9834,7 @@ var IndexAdminService = class {
       });
       job.pipeline = pipeline;
       if (job.cancelled) return;
-      await pipeline.rescanNow();
+      await pipeline.ensureFresh({ maxWaitMs: 0 });
       const deadline = Date.now() + UPDATE_TIMEOUT_MS;
       let lastPump = 0;
       while (!job.cancelled) {
@@ -9708,20 +9858,11 @@ var IndexAdminService = class {
         }
         await delay(JOB_POLL_MS);
       }
-      if (job.cancelled) return;
-      job.snapshot.status = "done";
-      job.snapshot.phase = "ready";
-      job.snapshot.finishedAt = Date.now();
-      job.snapshot.progress = null;
-      this.lastJobs.set(key, cloneJob(job.snapshot));
     } catch (error) {
       if (!job.cancelled) {
         job.snapshot.status = "error";
         job.snapshot.phase = "error";
         job.snapshot.error = describe5(error);
-        job.snapshot.finishedAt = Date.now();
-        job.snapshot.progress = null;
-        this.lastJobs.set(key, cloneJob(job.snapshot));
         this.log.error("admin update failed", { key, error: describe5(error) });
       }
     } finally {
@@ -9739,7 +9880,17 @@ var IndexAdminService = class {
         }
       }
       if (this.jobs.get(key) === job) this.jobs.delete(key);
-      if (job.cancelled) this.lastJobs.delete(key);
+      if (job.cancelled) {
+        this.lastJobs.delete(key);
+      } else {
+        if (job.snapshot.status === "running") {
+          job.snapshot.status = "done";
+          job.snapshot.phase = "ready";
+        }
+        job.snapshot.finishedAt = Date.now();
+        job.snapshot.progress = null;
+        this.lastJobs.set(key, cloneJob(job.snapshot));
+      }
     }
   }
 };
@@ -9770,7 +9921,9 @@ function describe5(error) {
 
 // src/extension/main.ts
 var service;
+var workspaceSubscription;
 async function activate(ctx) {
+  if (service) await deactivate();
   const dataDir = ctx.extension.dataPath;
   const log = createLogger(join13(dataDir, "logs", "index.log"), "admin");
   const admin = new IndexAdminService({
@@ -9842,36 +9995,70 @@ async function activate(ctx) {
   ctx.commands.register("open-index-manager", async () => {
     await ctx.views.open("index-manager", "app");
   });
+  let revision = 0;
+  const refresh = async (sessions) => {
+    const request = ++revision;
+    try {
+      const workspaces = Array.isArray(sessions) ? workspacesOf(sessions) : await currentWorkspaces(ctx);
+      if (service === admin && request === revision) admin.setVisibleWorkspaces(workspaces);
+    } catch (error) {
+      log.warn("workspace refresh failed", { error: describe6(error) });
+    }
+  };
+  void refresh();
+  try {
+    workspaceSubscription = ctx.workbench?.onDidChange?.((event) => void refresh(event?.sessions));
+  } catch (error) {
+    log.warn("workspace subscription unavailable", { error: describe6(error) });
+  }
+  if (!workspaceSubscription && ctx.workbench?.visibleSessions) {
+    let polling = false;
+    const timer = setInterval(async () => {
+      if (polling) return;
+      polling = true;
+      try {
+        await refresh();
+      } finally {
+        polling = false;
+      }
+    }, 2e3);
+    timer.unref?.();
+    workspaceSubscription = { dispose: () => clearInterval(timer) };
+  }
   log.info("extension activated", { dataDir });
   try {
     ctx.log.info(`zcode-code-index admin ready (${dataDir})`);
   } catch {
   }
 }
-function deactivate() {
+async function deactivate() {
   const current = service;
   service = void 0;
-  if (current) void current.dispose();
+  workspaceSubscription?.dispose();
+  workspaceSubscription = void 0;
+  await current?.dispose();
 }
 async function currentWorkspaces(ctx) {
   try {
     const sessions = await ctx.workbench?.visibleSessions?.();
-    if (!Array.isArray(sessions)) return [];
-    const byRoot = /* @__PURE__ */ new Map();
-    for (const session of sessions) {
-      const root = session?.workspace?.workspacePath;
-      if (typeof root !== "string" || !root) continue;
-      const existing = byRoot.get(root);
-      if (existing) {
-        if (session.focused === true) existing.focused = true;
-      } else {
-        byRoot.set(root, { root, focused: session.focused === true });
-      }
-    }
-    return [...byRoot.values()];
+    return Array.isArray(sessions) ? workspacesOf(sessions) : [];
   } catch {
     return [];
   }
+}
+function workspacesOf(sessions) {
+  const byRoot = /* @__PURE__ */ new Map();
+  for (const session of sessions) {
+    const root = session?.workspace?.workspacePath;
+    if (typeof root !== "string" || !root) continue;
+    const existing = byRoot.get(root);
+    if (existing) {
+      if (session.focused === true) existing.focused = true;
+    } else {
+      byRoot.set(root, { root, focused: session.focused === true });
+    }
+  }
+  return [...byRoot.values()];
 }
 function requireString(value, name2) {
   if (typeof value !== "string" || !value.trim()) throw new Error(`invalid ${name2}`);

@@ -20,6 +20,9 @@ const sh = process.platform === "win32" ? [process.env.ProgramFiles, process.env
 const serverPath = join(root, "plugins", "zcode-code-index", "mcp-server.mjs");
 const project = process.argv[2] ? resolve(process.argv[2]) : await createProject();
 const dataDir = await mkdtemp(join(tmpdir(), "zcode-code-index-smoke-data-"));
+const canonicalProject = resolve(project).split("\\").join("/");
+const projectKey = createHash("sha256").update(process.platform === "win32" ? canonicalProject.toLowerCase() : canonicalProject).digest("hex").slice(0, 16);
+const summaryPath = join(dataDir, "projects", projectKey, "summary.json");
 // Isolate from the user's real ZCode project database; the smoke test creates its own fixture.
 const projectDbPath = join(dataDir, "zcode-projects.sqlite");
 process.env.ZCODE_CODE_INDEX_PROJECT_DB = projectDbPath;
@@ -208,7 +211,18 @@ try {
   check(schema("read_symbol").includeCalls?.type === "boolean" && schema("search_text").context?.type === "integer" &&
     !(schema("search_text").context.maximum < 6), "MCP schema advertises includeCalls and accepts context 6");
 
-  // Wait for background indexing of the throwaway project.
+  // Reading index_status first would mask a regression to indexing on first tool use.
+  if (!process.argv[2]) {
+    let summary;
+    for (let i = 0; i < 120; i++) {
+      const raw = await readFile(summaryPath, "utf8").catch(() => "");
+      summary = raw && JSON.parse(raw).summary;
+      if (summary?.filesIndexed >= 5 && summary.filesPending === 0) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    check(summary?.filesIndexed >= 5 && summary.filesPending === 0, "MCP indexes the workspace before the first tools/call");
+  }
+
   let status;
   for (let i = 0; i < 100; i++) {
     status = text(await request("tools/call", { name: "index_status", arguments: {} }));
@@ -306,8 +320,6 @@ try {
   });
 
   // Per-project switch: a disabled project answers with state "disabled" and hooks stay quiet.
-  const canonicalProject = resolve(project).split("\\").join("/");
-  const projectKey = createHash("sha256").update(process.platform === "win32" ? canonicalProject.toLowerCase() : canonicalProject).digest("hex").slice(0, 16);
   const settingsFile = join(dataDir, "settings.json");
   await writeFile(settingsFile, JSON.stringify({ version: 1, projects: { [projectKey]: { enabled: false } } }), "utf8");
   await withServer(async (tool) => {
@@ -577,8 +589,8 @@ try {
     multi?.projectId === "p-smoke-multi" && multi.roots?.length === 2 && multi.roots[0]?.isPrimary === true,
     `multi-root project -> ${multi?.name ?? "missing"} roots=${multi?.roots?.length ?? 0}`,
   );
-  const updateStarted = await callView("update_project", { key: "zcode:p-smoke-multi" });
-  check(updateStarted.ok === true && updateStarted.job?.status === "running", "update_project (multi-root) started");
+  const enabledMulti = await callView("set_project_enabled", { key: "zcode:p-smoke-multi", enabled: true });
+  check(enabledMulti.ok === true && enabledMulti.enabled, "enable visible multi-root project");
   let multiDone = null;
   for (let attempt = 0; attempt < 120; attempt++) {
     const current = await callView("list_projects");
@@ -590,8 +602,9 @@ try {
     if (entry?.job?.status === "error") throw new Error(entry.job.error ?? "multi-root update failed");
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  check(Boolean(multiDone) && multiDone.stats.filesIndexed >= 5, `multi-root index built -> ${multiDone?.stats.filesIndexed ?? 0} files`);
-  await callView("set_project_enabled", { key: "zcode:p-smoke-multi", enabled: true });
+  check(Boolean(multiDone) && multiDone.stats.filesIndexed >= 5, `automatic multi-root index built -> ${multiDone?.stats.filesIndexed ?? 0} files`);
+  const updateStarted = await callView("update_project", { key: "zcode:p-smoke-multi" });
+  check(updateStarted.ok === true && updateStarted.job?.status === "running", "update_project (multi-root) started");
   await withServer(async (tool) => {
     const file = join(secondRoot, "lib", "extra.ts").replaceAll("\\", "/");
     const hit = await tool("search_text", { query: "extraHelper", paths: ["lib"], extensions: ["ts"] });
@@ -619,7 +632,7 @@ try {
   }
   check(multiCleared, "multi-root index deleted (or cleared by the live MCP runtime)");
   await rm(secondRoot, { recursive: true, force: true });
-  extensionModule.deactivate();
+  await extensionModule.deactivate();
 } catch (error) {
   failures.push(`exception: ${error instanceof Error ? error.stack : String(error)}`);
   console.error(error);

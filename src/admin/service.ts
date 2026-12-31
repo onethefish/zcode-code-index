@@ -1,5 +1,5 @@
 import { readdirSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { Worker } from "node:worker_threads";
 import {
   projectEnabledFromSettings,
@@ -14,7 +14,8 @@ import {
   SUMMARY_SYNC_MAX_BYTES,
   type IndexSummary,
 } from "../index/summary.js";
-import { readRegistry } from "../projects/registry.js";
+import { projectIndexSignature, resolveProjectForRoot } from "../projects/context.js";
+import { readRegistry, registerProjectSync } from "../projects/registry.js";
 import {
   orderedProjectRoots,
   readZcodeProjects,
@@ -163,6 +164,10 @@ export class IndexAdminService {
   private readonly syncSummaryMaxBytes: number;
   private readonly jobs = new Map<string, RunningJob>();
   private readonly lastJobs = new Map<string, JobSnapshot>();
+  private workspaces: CurrentWorkspace[] = [];
+  private visible = new Map<string, { root: string; signature: string; pending: boolean }>();
+  private warming = false;
+  private disposed = false;
   private summaryWorker: Worker | null = null;
   private readonly summaryQueue: string[] = [];
   private summaryInFlight: string | null = null;
@@ -175,6 +180,49 @@ export class IndexAdminService {
     this.projectDbPath = options.projectDbPath;
     this.summaryWorkerPath = options.summaryWorkerPath;
     this.syncSummaryMaxBytes = options.syncSummaryMaxBytes ?? SUMMARY_SYNC_MAX_BYTES;
+  }
+
+  /** One update per visible project, even when several sessions show different roots of it. */
+  setVisibleWorkspaces(workspaces: CurrentWorkspace[]): void {
+    if (this.disposed) return;
+    this.workspaces = workspaces;
+    const next: typeof this.visible = new Map();
+    for (const { root } of [...workspaces].sort((a, b) => Number(!!b.focused) - Number(!!a.focused))) {
+      if (!isAbsolute(root) || !isDirectory(root)) continue;
+      const project = resolveProjectForRoot(root, this.dataDir, { projectDbPath: this.projectDbPath });
+      if (!project.enabled || next.has(project.indexKey)) continue;
+      const previous = this.visible.get(project.indexKey);
+      const signature = projectIndexSignature(project);
+      next.set(project.indexKey, { root, signature, pending: previous?.signature !== signature || previous.pending });
+    }
+    this.visible = next;
+    if (!this.warming) void this.warmVisibleProjects();
+  }
+
+  /** Serialize automatic jobs so opening multiple tabs does not spawn a worker pool per tab. */
+  private async warmVisibleProjects(): Promise<void> {
+    this.warming = true;
+    try {
+      for (;;) {
+        const item = [...this.visible.values()].find((entry) => entry.pending);
+        if (!item) return;
+        item.pending = false;
+        try {
+          // The switch, folder layout or delete marker may have changed while queued.
+          const project = resolveProjectForRoot(item.root, this.dataDir, { projectDbPath: this.projectDbPath });
+          if (!project.enabled || !isDirectory(item.root) || readControlCommand(projectDirOf(this.dataDir, project.indexKey))) continue;
+          if (!project.projectId) registerProjectSync(this.dataDir, item.root);
+          const key = project.projectId ? `zcode:${project.projectId}` : `folder:${project.indexKey}`;
+          this.log.info("warming visible project", { key });
+          this.startUpdate(key);
+          await this.jobs.get(key)?.done;
+        } catch (error) {
+          this.log.warn("visible project warm-up failed", { root: item.root, error: describe(error) });
+        }
+      }
+    } finally {
+      this.warming = false;
+    }
   }
 
   /**
@@ -486,6 +534,7 @@ export class IndexAdminService {
       setProjectEnabledFor(this.dataDir, { projectId: null, roots: [entry.roots[0].root] }, enabled);
     }
     if (!enabled) await this.cancelJob(entry.key);
+    this.setVisibleWorkspaces(this.workspaces);
     return { key: entry.key, enabled };
   }
 
@@ -540,6 +589,9 @@ export class IndexAdminService {
   }
 
   async dispose(): Promise<void> {
+    this.disposed = true;
+    this.visible.clear();
+    this.workspaces = [];
     for (const job of this.jobs.values()) job.cancelled = true;
     this.summaryQueue.length = 0;
     const worker = this.summaryWorker;
@@ -634,7 +686,8 @@ export class IndexAdminService {
       });
       job.pipeline = pipeline;
       if (job.cancelled) return;
-      await pipeline.rescanNow();
+      // open() already started a fresh scan. A second scan here would walk every root twice.
+      await pipeline.ensureFresh({ maxWaitMs: 0 });
       const deadline = Date.now() + UPDATE_TIMEOUT_MS;
       let lastPump = 0;
       while (!job.cancelled) {
@@ -660,20 +713,11 @@ export class IndexAdminService {
         }
         await delay(JOB_POLL_MS);
       }
-      if (job.cancelled) return;
-      job.snapshot.status = "done";
-      job.snapshot.phase = "ready";
-      job.snapshot.finishedAt = Date.now();
-      job.snapshot.progress = null;
-      this.lastJobs.set(key, cloneJob(job.snapshot));
     } catch (error) {
       if (!job.cancelled) {
         job.snapshot.status = "error";
         job.snapshot.phase = "error";
         job.snapshot.error = describe(error);
-        job.snapshot.finishedAt = Date.now();
-        job.snapshot.progress = null;
-        this.lastJobs.set(key, cloneJob(job.snapshot));
         this.log.error("admin update failed", { key, error: describe(error) });
       }
     } finally {
@@ -692,7 +736,18 @@ export class IndexAdminService {
         }
       }
       if (this.jobs.get(key) === job) this.jobs.delete(key);
-      if (job.cancelled) this.lastJobs.delete(key);
+      // A client seeing "done" must be able to start another update immediately.
+      if (job.cancelled) {
+        this.lastJobs.delete(key);
+      } else {
+        if (job.snapshot.status === "running") {
+          job.snapshot.status = "done";
+          job.snapshot.phase = "ready";
+        }
+        job.snapshot.finishedAt = Date.now();
+        job.snapshot.progress = null;
+        this.lastJobs.set(key, cloneJob(job.snapshot));
+      }
     }
   }
 }

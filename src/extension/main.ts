@@ -50,8 +50,10 @@ export interface ExtensionContext {
 }
 
 let service: IndexAdminService | undefined;
+let workspaceSubscription: { dispose(): void } | undefined;
 
 export async function activate(ctx: ExtensionContext): Promise<void> {
+  if (service) await deactivate();
   const dataDir = ctx.extension.dataPath;
   const log = createLogger(join(dataDir, "logs", "index.log"), "admin");
   const admin = new IndexAdminService({
@@ -127,6 +129,39 @@ export async function activate(ctx: ExtensionContext): Promise<void> {
     await ctx.views.open("index-manager", "app");
   });
 
+  // A session change can arrive before the host resolves the initial snapshot.
+  let revision = 0;
+  const refresh = async (sessions?: VisibleSession[]): Promise<void> => {
+    const request = ++revision;
+    try {
+      const workspaces = Array.isArray(sessions) ? workspacesOf(sessions) : await currentWorkspaces(ctx);
+      if (service === admin && request === revision) admin.setVisibleWorkspaces(workspaces);
+    } catch (error) {
+      log.warn("workspace refresh failed", { error: describe(error) });
+    }
+  };
+  void refresh();
+  try {
+    workspaceSubscription = ctx.workbench?.onDidChange?.((event) => void refresh(event?.sessions));
+  } catch (error) {
+    log.warn("workspace subscription unavailable", { error: describe(error) });
+  }
+  // Some hosts expose the visible sessions snapshot without a change event.
+  if (!workspaceSubscription && ctx.workbench?.visibleSessions) {
+    let polling = false;
+    const timer = setInterval(async () => {
+      if (polling) return;
+      polling = true;
+      try {
+        await refresh();
+      } finally {
+        polling = false;
+      }
+    }, 2_000);
+    timer.unref?.();
+    workspaceSubscription = { dispose: () => clearInterval(timer) };
+  }
+
   log.info("extension activated", { dataDir });
   try {
     ctx.log.info(`zcode-code-index admin ready (${dataDir})`);
@@ -135,31 +170,36 @@ export async function activate(ctx: ExtensionContext): Promise<void> {
   }
 }
 
-export function deactivate(): void {
+export async function deactivate(): Promise<void> {
   const current = service;
   service = undefined;
-  if (current) void current.dispose();
+  workspaceSubscription?.dispose();
+  workspaceSubscription = undefined;
+  await current?.dispose();
 }
 
 async function currentWorkspaces(ctx: ExtensionContext): Promise<CurrentWorkspace[]> {
   try {
     const sessions = await ctx.workbench?.visibleSessions?.();
-    if (!Array.isArray(sessions)) return [];
-    const byRoot = new Map<string, CurrentWorkspace>();
-    for (const session of sessions) {
-      const root = session?.workspace?.workspacePath;
-      if (typeof root !== "string" || !root) continue;
-      const existing = byRoot.get(root);
-      if (existing) {
-        if (session.focused === true) existing.focused = true;
-      } else {
-        byRoot.set(root, { root, focused: session.focused === true });
-      }
-    }
-    return [...byRoot.values()];
+    return Array.isArray(sessions) ? workspacesOf(sessions) : [];
   } catch {
     return [];
   }
+}
+
+function workspacesOf(sessions: VisibleSession[]): CurrentWorkspace[] {
+  const byRoot = new Map<string, CurrentWorkspace>();
+  for (const session of sessions) {
+    const root = session?.workspace?.workspacePath;
+    if (typeof root !== "string" || !root) continue;
+    const existing = byRoot.get(root);
+    if (existing) {
+      if (session.focused === true) existing.focused = true;
+    } else {
+      byRoot.set(root, { root, focused: session.focused === true });
+    }
+  }
+  return [...byRoot.values()];
 }
 
 function requireString(value: unknown, name: string): string {

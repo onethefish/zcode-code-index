@@ -3,9 +3,11 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { IndexAdminService } from "../../src/admin/service.js";
 import { setProjectEnabledByKey, setProjectEnabledFor } from "../../src/config/project-settings.js";
 import { clearControlCommand, controlPath, readControlCommand, writeControlCommand } from "../../src/index/control.js";
+import { readSummaryCache } from "../../src/index/summary.js";
 import { ProjectRuntime } from "../../src/mcp/runtime.js";
 import { runHook } from "../../src/mcp/hooks.js";
 import { clearZcodeProjectsCache } from "../../src/projects/zcode-projects.js";
@@ -55,6 +57,8 @@ describe("ProjectRuntime per-project switch", () => {
 
   it("does not open or create the index while the project is disabled", async () => {
     setProjectEnabledByKey(dataDir, projectKey(project), false);
+    runtime.startWatching();
+    await runtime.maintain();
     expect(await runtime.pipelineForTool()).toBeNull();
     expect(existsSync(join(runtime.projectDir, "index.sqlite"))).toBe(false);
 
@@ -63,8 +67,45 @@ describe("ProjectRuntime per-project switch", () => {
     expect(await hookOutput("prompt", project, dataDir, "需求文档里怎么说明的？")).toBe("");
   });
 
-  it("opens lazily when enabled and closes when switched off", async () => {
+  it("does not advertise an empty SQLite file as a ready index", async () => {
+    await write(runtime.projectDir, "index.sqlite", "");
+    expect(await hookOutput("session-start", project, dataDir)).toContain("Index may be partial");
+  });
+
+  it("finishes the initial scan before any tool call and resumes automatically after re-enabling", async () => {
+    expect(await hookOutput("session-start", project, dataDir)).toContain("No index yet");
+    runtime.startWatching();
+    runtime.startWatching();
+    await vi.waitFor(() => expect(readSummaryCache(runtime.projectDir)?.filesIndexed).toBe(1), { timeout: 10_000 });
+
+    setProjectEnabledByKey(dataDir, projectKey(project), false);
+    await runtime.maintain();
+    await write(project, "src/b.ts", "export const beta = 2;");
     setProjectEnabledByKey(dataDir, projectKey(project), true);
+    await runtime.maintain();
+    await vi.waitFor(() => expect(readSummaryCache(runtime.projectDir)?.filesIndexed).toBe(2), { timeout: 10_000 });
+  });
+
+  it("picks up a visible workspace update from the extension without reporting stale counts", async () => {
+    runtime.startWatching();
+    await vi.waitFor(() => expect(readSummaryCache(runtime.projectDir)?.filesIndexed).toBe(1), { timeout: 10_000 });
+    const admin = new IndexAdminService({ dataDir, pluginRoot: project, projectDbPath });
+    try {
+      await write(project, "src/b.ts", "export const beta = 2;");
+      admin.setVisibleWorkspaces([{ root: project }]);
+      await vi.waitFor(() => expect(readSummaryCache(runtime.projectDir)?.filesIndexed).toBe(2), { timeout: 10_000 });
+    } finally {
+      await admin.dispose();
+    }
+    const pipeline = await runtime.pipelineForTool();
+    expect(await pipeline!.ensureFresh()).toMatchObject({ filesIndexed: 2, filesPending: 0, filesDiscovered: 2 });
+    await runtime.dispose();
+    expect(readSummaryCache(runtime.projectDir)?.filesIndexed).toBe(2);
+  });
+
+  it("shares a pipeline with early queries and closes when switched off", async () => {
+    setProjectEnabledByKey(dataDir, projectKey(project), true);
+    runtime.startWatching();
     const pipeline = await runtime.pipelineForTool();
     expect(pipeline).not.toBeNull();
     expect(await runtime.pipelineForTool()).toBe(pipeline);

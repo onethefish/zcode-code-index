@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IndexAdminService } from "../../src/admin/service.js";
 import { isProjectEnabled, isProjectEnabledFor, readSettings } from "../../src/config/project-settings.js";
 import { projectDirOf, readIndexSummary, summarizeIndex, summaryCachePath } from "../../src/index/summary.js";
@@ -107,6 +107,30 @@ describe("IndexAdminService", () => {
     expect(done!.job?.progress).toBeNull();
     const summary = summarizeIndex(projectDirOf(dataDir, projectKey(project)));
     expect(summary.projectRoots).toEqual([project, secondRoot]);
+  });
+
+  it("deduplicates visible roots, skips queued projects switched off and warms them on re-enable", async () => {
+    const single = join(project, "single");
+    await write(single, "test.md", "# A heading");
+    const start = vi.spyOn(service, "startUpdate");
+    const visible = [{ root: single }, { root: secondRoot, focused: true }, { root: project }];
+    service.setVisibleWorkspaces(visible);
+    service.setVisibleWorkspaces(visible);
+    expect(start.mock.calls).toEqual([["zcode:p-multi"]]);
+    await service.setEnabled("zcode:p-single", false);
+    const done = (key: string) => vi.waitFor(() => {
+      expect(service.list().find((p) => p.key === key)?.job?.status).toBe("done");
+    }, { timeout: 10_000 });
+    await done("zcode:p-multi");
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(existsSync(join(projectDirOf(dataDir, projectKey(single)), "index.sqlite"))).toBe(false);
+    await service.setEnabled("zcode:p-single", true);
+    await done("zcode:p-single");
+    service.setVisibleWorkspaces(visible);
+    expect(start.mock.calls).toEqual([["zcode:p-multi"], ["zcode:p-single"]]);
+    await service.deleteProject("zcode:p-single");
+    service.setVisibleWorkspaces(visible);
+    expect(start).toHaveBeenCalledTimes(2);
   });
 
   it("persists a project switch across all folders and deletes the stored index", async () => {

@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   clearZcodeProjectsCache,
@@ -46,6 +47,20 @@ describe("ZCode project database reader", () => {
     // /tmp/root-b is secondary for p-multi but primary for p-other.
     expect(findZcodeProjectByRoot("/tmp/root-b", dbPath)?.id).toBe("p-other");
     expect(findZcodeProjectByRoot("/tmp/nothing", dbPath)).toBeUndefined();
+  });
+
+  it("recognizes newly opened multi-root projects before a WAL checkpoint", () => {
+    const host = new DatabaseSync(dbPath);
+    try {
+      host.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0");
+      expect(findZcodeProjectByRoot("/tmp/new-secondary", dbPath)).toBeUndefined();
+      insertZcodeProject(host, {
+        id: "new", name: "New", roots: [{ path: "/tmp/new-primary", primary: true }, { path: "/tmp/new-secondary" }],
+      });
+      expect(findZcodeProjectByRoot("/tmp/new-secondary", dbPath)?.id).toBe("new");
+    } finally {
+      host.close();
+    }
   });
 
   it("tolerates a missing database", () => {

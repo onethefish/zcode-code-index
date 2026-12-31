@@ -49,8 +49,8 @@ async function serve(): Promise<void> {
   const log = createLogger(join(dataDir, "logs", "index.log"), `${projectLabel(root)}`);
   registerProjectSync(dataDir, root);
 
-  // The pipeline opens lazily on the first tool call and stays closed while the
-  // user has switched this project's index off in the Index Manager console.
+  // Start an enabled workspace before the first tool request, also on CLI hosts
+  // that do not expose desktop workbench events.
   const runtime = new ProjectRuntime(root, dataDir, log);
   runtime.startWatching();
   process.once("exit", () => runtime.disposeSync());
