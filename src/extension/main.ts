@@ -1,5 +1,8 @@
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { IndexAdminService, type CurrentWorkspace, type JobSnapshot } from "../admin/service.js";
+import { changeUsage } from "../usage/store.js";
+import type { usageReport } from "../usage/report.js";
 import { createLogger } from "../util/log.js";
 
 /** Minimal shape of the ZCode extension host context used by this plugin. */
@@ -82,6 +85,27 @@ export async function activate(ctx: ExtensionContext): Promise<void> {
   ctx.views.register("index-manager", {
     entry: "./extension-view-index-manager.js",
     tools: {
+      usage_report: tool(
+        "Read an offline usage snapshot for this device",
+        { type: "object", properties: { days: { type: "integer", enum: [1, 7, 30] } } },
+        ({ days = 30 }) => {
+          if (days !== 1 && days !== 7 && days !== 30) throw new Error("Invalid range");
+          return loadUsage(ctx.extension.path, dataDir, days);
+        },
+      ),
+      set_usage_enabled: tool(
+        "Opt in or out of local plugin statistics",
+        { type: "object", properties: { enabled: { type: "boolean" } }, required: ["enabled"] },
+        ({ enabled }) => {
+          if (typeof enabled !== "boolean") throw new Error("Invalid switch");
+          changeUsage(dataDir, enabled);
+        },
+      ),
+      clear_usage: tool(
+        "Clear only local plugin statistics",
+        { type: "object", properties: {} },
+        () => changeUsage(dataDir, "clear"),
+      ),
       list_projects: tool(
         "List ZCode projects (all their source folders), standalone folders, their index switch, stats and running job",
         { type: "object", properties: {} },
@@ -168,6 +192,25 @@ export async function activate(ctx: ExtensionContext): Promise<void> {
   } catch {
     // logging is best-effort
   }
+}
+
+// SQLite queries on a large host database should not block workspace events or indexing.
+function loadUsage(root: string, dir: string, days: number): Promise<ReturnType<typeof usageReport>> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(join(root, "usage-worker.mjs"), { workerData: { dir, days } });
+    const fail = () => reject(new Error("Usage report unavailable"));
+    const timer = setTimeout(() => {
+      void worker.terminate();
+      fail();
+    }, 10_000);
+    worker.once("message", (report) => {
+      worker.off("exit", fail);
+      resolve(report);
+    });
+    worker.once("error", fail);
+    worker.once("exit", fail);
+    worker.once("exit", () => clearTimeout(timer));
+  });
 }
 
 export async function deactivate(): Promise<void> {

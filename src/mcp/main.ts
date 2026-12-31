@@ -7,6 +7,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
 import type { IndexPipeline } from "../index/pipeline.js";
 import { registerProjectSync } from "../projects/registry.js";
+import type { Tool } from "../usage/common.js";
+import { UsageRecorder } from "../usage/store.js";
 import { createLogger } from "../util/log.js";
 import { normalizeRoot, projectLabel } from "../util/paths.js";
 import { runHook } from "./hooks.js";
@@ -71,7 +73,14 @@ async function serve(): Promise<void> {
     message:
       "Code indexing is disabled for this workspace by the user (Index Manager in ZCode). Do not call code-index tools again in this session; use normal grep, file search, Read or Explore instead.",
   });
-  const guard = async (work: (pipeline: IndexPipeline) => Promise<unknown>): Promise<CallToolResult> => {
+  const usage = new UsageRecorder(dataDir);
+  const guard = async (tool: Tool, meta: unknown, work: (pipeline: IndexPipeline) => Promise<unknown>): Promise<CallToolResult> => {
+    const finish = usage.begin(tool, meta);
+    const json = (value: unknown): CallToolResult => {
+      const text = JSON.stringify(value);
+      finish?.(value, text);
+      return { content: [{ type: "text", text }] };
+    };
     try {
       const pipeline = await runtime.pipelineForTool();
       if (!pipeline) return json(disabledPayload());
@@ -80,7 +89,9 @@ async function serve(): Promise<void> {
     } catch (error) {
       if (!runtime.isEnabled()) return json(disabledPayload());
       log.error("tool failed", { error: describe(error) });
-      return { isError: true, content: [{ type: "text", text: describe(error) }] };
+      const text = describe(error);
+      finish?.(undefined, text, true);
+      return { isError: true, content: [{ type: "text", text }] };
     }
   };
 
@@ -114,7 +125,7 @@ async function serve(): Promise<void> {
         maxChars,
       },
     },
-    (input) => guard((pipeline) => readSymbol({ pipeline, projectRoot: root }, input)),
+    (input, ctx) => guard("read_symbol", ctx.mcpReq._meta, (pipeline) => readSymbol({ pipeline, projectRoot: root }, input)),
   );
 
   server.registerTool(
@@ -134,7 +145,7 @@ async function serve(): Promise<void> {
         maxChars: z.number().int().min(512).optional().describe("Compact JSON character budget, default 8000, capped at 24000."),
       },
     },
-    (input) => guard((pipeline) => searchText({ pipeline, projectRoot: root }, input)),
+    (input, ctx) => guard("search_text", ctx.mcpReq._meta, (pipeline) => searchText({ pipeline, projectRoot: root }, input)),
   );
 
   server.registerTool(
@@ -151,7 +162,7 @@ async function serve(): Promise<void> {
         limit: z.number().int().positive().optional().describe("Max hits, default 30, ranked by relevance; raise only if `truncated` hides what you need."),
       },
     },
-    (input) => guard((pipeline) => searchSymbol({ pipeline, projectRoot: root }, input)),
+    (input, ctx) => guard("search_symbol", ctx.mcpReq._meta, (pipeline) => searchSymbol({ pipeline, projectRoot: root }, input)),
   );
 
   server.registerTool(
@@ -170,7 +181,7 @@ async function serve(): Promise<void> {
           .describe("auto (default): all terms, falling back to any term when nothing matches all; all: every term only, plus `partialMatches` when nothing matches; any: partial matches ranked by matched term count."),
       },
     },
-    (input) => guard((pipeline) => searchDocs({ pipeline, projectRoot: root }, input)),
+    (input, ctx) => guard("search_docs", ctx.mcpReq._meta, (pipeline) => searchDocs({ pipeline, projectRoot: root }, input)),
   );
 
   server.registerTool(
@@ -185,7 +196,7 @@ async function serve(): Promise<void> {
         kinds: z.array(z.string().min(1)).optional().describe("Source kinds to retain with their containers, e.g. ['method']."),
       },
     },
-    (input) => guard((pipeline) => getFileStructure({ pipeline, projectRoot: root }, input)),
+    (input, ctx) => guard("get_file_structure", ctx.mcpReq._meta, (pipeline) => getFileStructure({ pipeline, projectRoot: root }, input)),
   );
 
   server.registerTool(
@@ -200,7 +211,7 @@ async function serve(): Promise<void> {
         column: z.number().int().positive().optional().describe("1-based column, default 1."),
       },
     },
-    (input) => guard((pipeline) => getSymbolAt({ pipeline, projectRoot: root }, input)),
+    (input, ctx) => guard("get_symbol_at", ctx.mcpReq._meta, (pipeline) => getSymbolAt({ pipeline, projectRoot: root }, input)),
   );
 
   server.registerTool(
@@ -214,7 +225,7 @@ async function serve(): Promise<void> {
         limit: z.number().int().positive().optional().describe("Max reference entries, default 100. `filesList` always lists every file."),
       },
     },
-    (input) => guard((pipeline) => findReferences({ pipeline, projectRoot: root }, input)),
+    (input, ctx) => guard("find_references", ctx.mcpReq._meta, (pipeline) => findReferences({ pipeline, projectRoot: root }, input)),
   );
 
   server.registerTool(
@@ -230,7 +241,7 @@ async function serve(): Promise<void> {
         maxNodes: z.number().int().positive().optional().describe("Node budget including root and leaves, default 200, max 1000."),
       },
     },
-    (input) => guard((pipeline) => analyzeCalls({ pipeline, projectRoot: root }, input)),
+    (input, ctx) => guard("analyze_calls", ctx.mcpReq._meta, (pipeline) => analyzeCalls({ pipeline, projectRoot: root }, input)),
   );
 
   server.registerTool(
@@ -245,7 +256,7 @@ async function serve(): Promise<void> {
         limit: z.number().int().positive().optional().describe("Max files, default 100."),
       },
     },
-    (input) => guard((pipeline) => searchFile({ pipeline, projectRoot: root }, input)),
+    (input, ctx) => guard("search_file", ctx.mcpReq._meta, (pipeline) => searchFile({ pipeline, projectRoot: root }, input)),
   );
 
   server.registerTool(
@@ -256,15 +267,10 @@ async function serve(): Promise<void> {
         "State of the workspace code and documentation index: files discovered/indexed/pending, symbol/reference/document-section counts and background progress. Every code-index result carries an `index` block: while `index.partial` is true some files are still being indexed, so retry or widen the search if a result seems missing. Indexing starts automatically with the session when enabled. Returns state \"disabled\" when the user turned the index off for this workspace; then fall back to normal search tools.",
       inputSchema: {},
     },
-    () => guard((pipeline) => indexStatus({ pipeline, projectRoot: root })),
+    (_input, ctx) => guard("index_status", ctx.mcpReq._meta, (pipeline) => indexStatus({ pipeline, projectRoot: root })),
   );
 
   await server.connect(new StdioServerTransport());
-}
-
-function json(value: unknown): CallToolResult {
-  // Compact JSON keeps large symbol/doc results from bloating the model's context.
-  return { content: [{ type: "text", text: JSON.stringify(value) }] };
 }
 
 function describe(error: unknown): string {

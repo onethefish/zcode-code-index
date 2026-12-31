@@ -15,7 +15,8 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { readSummaryCache } from "../index/summary.js";
 import { resolveProjectForRoot, type ResolvedProject } from "../projects/context.js";
 import { writeFileAtomicSync } from "../util/atomic.js";
-import { projectKey } from "../util/paths.js";
+import { HOST_TOOLS, TOOLS } from "../usage/common.js";
+import { recordHook, type Question } from "../usage/store.js";
 
 export type HookKind = "session-start" | "prompt" | "pre-tool" | "post-tool";
 
@@ -39,18 +40,8 @@ const TOOL_POINTER =
 export const INDEX_EXPLORER_AGENT_NAME = "code-index-explorer";
 export const INDEX_EXPLORER_AGENT_CANONICAL_NAME = "zcode-code-index:code-index-explorer";
 
-const INDEX_TOOL_NAMES = new Set([
-  "search_symbol",
-  "read_symbol",
-  "search_text",
-  "get_file_structure",
-  "get_symbol_at",
-  "find_references",
-  "analyze_calls",
-  "search_docs",
-  "search_file",
-  "index_status",
-]);
+const INDEX_TOOL_NAMES = new Set<string>([...TOOLS, "index_status"]);
+const REFERENCE_PROMPT = /调用|引用|继承|使用|实现类|子类|父类|依赖关系|\b(call\w*|references?|usages?|uses|used by|implements|extends|subclass|inherit)\b/i;
 
 /** Broad searches allowed without using the index before a reminder is injected. */
 const REMIND_AFTER_MISSES = 2;
@@ -83,8 +74,6 @@ export const EXPLORE_GUIDANCE = [
 
 interface ToolWatchState {
   version: 1;
-  sessionId: string;
-  cwd: string;
   updatedAt: number;
   indexCalls: number;
   lastIndexAt: number | null;
@@ -125,13 +114,17 @@ export async function runHook(
     let context: string | undefined;
     if (kind === "session-start") {
       context = disabled ? disabledContext() : sessionContext(project, dataDir);
-    } else if (!disabled) {
-      const prompt = typeof payload?.prompt === "string" ? payload.prompt : "";
+      if (payload) recordHook(dataDir, payload, "session", !disabled, !disabled);
+    } else if (payload) {
+      const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
       if (prompt) {
         const flow = FLOW_PROMPT_TRIGGERS.test(prompt.replace(/(?<=\p{Script=Han})[ \t]+(?=\p{Script=Han})/gu, ""));
         const symbols = SYMBOL_PROMPT_TRIGGERS.test(prompt) || flow;
         const docs = DOC_PROMPT_TRIGGERS.test(prompt);
-        context = symbols || docs ? promptContext(project, dataDir, symbols, docs, flow) : undefined;
+        if (!disabled && (symbols || docs)) context = promptContext(project, dataDir, symbols, docs, flow);
+        const question: Question = flow ? "flow" : docs ? "docs" : !symbols ? "other"
+          : REFERENCE_PROMPT.test(prompt) ? "reference" : "definition";
+        recordHook(dataDir, payload, "prompt", !disabled, !!context, question);
       }
     }
     if (!context) return;
@@ -151,24 +144,30 @@ function toolHookOutput(
   env: NodeJS.ProcessEnv,
 ): Record<string, unknown> | undefined {
   if (!payload) return undefined;
-  const toolName = typeof payload.tool_name === "string" ? payload.tool_name : "";
-  if (!toolName) return undefined;
+  const toolName = payload.toolName ?? payload.tool_name;
+  if (typeof toolName !== "string" || !toolName) return undefined;
   const project = resolveProjectForRoot(cwd, dataDir);
-  const sessionId = readSessionId(payload, env, cwd);
+  const sessionId = readSessionId(payload, env);
+  const toolInput = payload.toolInput ?? payload.tool_input;
+  const dispatch = isIndexExplorerDispatch(toolName, toolInput);
+  const known = HOST_TOOLS.get(toolName) ?? (INDEX_TOOL_NAMES.has(toolName) ? toolName : undefined);
+  if (kind === "pre-tool" && (known || dispatch)) {
+    recordHook(dataDir, payload, dispatch ? "dispatch" : known === "index_status" ? "statusAttempt" : "attempt", project.enabled);
+  }
   if (!project.enabled) {
-    clearWatchCounters(dataDir, sessionId, cwd);
+    clearWatchCounters(dataDir, sessionId);
     return undefined;
   }
   const now = Date.now();
-  const toolInput = payload.tool_input;
-  const toolUseId = typeof payload.tool_use_id === "string" ? payload.tool_use_id : "";
+  const id = payload.toolCallId ?? payload.tool_use_id;
+  const toolUseId = typeof id === "string" && id ? createHash("sha256").update(id).digest("hex") : "";
 
   if (kind === "pre-tool") {
     // The dedicated code-index-explorer subagent queries the index on the session's behalf,
     // so dispatching it counts as index use; its own system prompt already carries the full
     // index instructions, so no prompt guidance is appended to it.
-    if (isIndexTool(toolName) || isIndexExplorerDispatch(toolName, toolInput)) {
-      updateWatchState(dataDir, sessionId, cwd, (state) => {
+    if (known || dispatch) {
+      updateWatchState(dataDir, sessionId, (state) => {
         if (!toolUseId || state.lastIndexToolUseId !== toolUseId) state.indexCalls += 1;
         state.lastIndexToolUseId = toolUseId || undefined;
         state.lastIndexAt = now;
@@ -186,7 +185,7 @@ function toolHookOutput(
     const broad = detectBroadTool(toolName, toolInput, cwd);
     let reminder: string | undefined;
     if (broad) {
-      reminder = updateWatchState(dataDir, sessionId, cwd, (state) => {
+      reminder = updateWatchState(dataDir, sessionId, (state) => {
         // Dispatching Explore after the session has used the index is the recommended flow:
         // Explore cannot call code-index tools, and its child session reads what the parent
         // located. Do not count/nag on that path.
@@ -205,17 +204,19 @@ function toolHookOutput(
       });
     }
     if (updatedInput === undefined && reminder === undefined) return undefined;
+    if (updatedInput) recordHook(dataDir, payload, "agentGuide");
+    if (reminder) recordHook(dataDir, payload, "repeat");
     const output: Record<string, unknown> = { hookEventName: "PreToolUse" };
     if (updatedInput !== undefined) output.updatedInput = updatedInput;
     if (reminder !== undefined) output.additionalContext = reminder;
     return output;
   }
 
-  if (isIndexTool(toolName)) return undefined;
+  if (known) return undefined;
   const broad = detectBroadTool(toolName, toolInput, cwd);
   if (!broad) return undefined;
-  const largeResult = isLargeSearchResult(toolName, payload.tool_response);
-  const reminder = updateWatchState(dataDir, sessionId, cwd, (state) => {
+  const largeResult = isLargeSearchResult(toolName, payload.toolResponse ?? payload.tool_response);
+  const reminder = updateWatchState(dataDir, sessionId, (state) => {
     if (!state.reminderShown && (state.consecutiveSearchCalls >= REMIND_AFTER_MISSES || largeResult)) {
       state.reminderShown = true;
       state.reminderAt = now;
@@ -223,6 +224,7 @@ function toolHookOutput(
     }
     return undefined;
   });
+  if (reminder) recordHook(dataDir, payload, largeResult ? "large" : "repeat");
   return reminder ? { hookEventName: "PostToolUse", additionalContext: reminder } : undefined;
 }
 
@@ -256,11 +258,6 @@ function promptContext(project: ResolvedProject, dataDir: string, symbols: boole
   if (docs) parts.push("Use search_docs for sections and lines.");
   parts.push("If delegating, share evidence and one gap.");
   return parts.join(" ");
-}
-
-function isIndexTool(toolName: string): boolean {
-  const base = toolName.startsWith("mcp__") ? toolName.slice(toolName.lastIndexOf("__") + 2) : toolName;
-  return INDEX_TOOL_NAMES.has(base);
 }
 
 function isAgentTool(toolName: string): boolean {
@@ -364,23 +361,21 @@ function broadReminder(broad: BroadTool, phase: "pre" | "post", largeResult: boo
   return `[code-index] A broad ${what}${action} ${when}. Reuse results. Fill gaps with search_symbol, find_references, read_symbol, search_file, search_text or search_docs.${note}`;
 }
 
-function readSessionId(payload: Record<string, unknown>, env: NodeJS.ProcessEnv, cwd: string): string {
-  const fromPayload = typeof payload.session_id === "string" ? payload.session_id.trim() : "";
+function readSessionId(payload: Record<string, unknown>, env: NodeJS.ProcessEnv): string {
+  const raw = payload.sessionId ?? payload.session_id;
+  const fromPayload = typeof raw === "string" ? raw.trim() : "";
   const fromEnv = (env.ZCODE_SESSION_ID ?? env.CLAUDE_SESSION_ID ?? "").trim();
-  return fromPayload || fromEnv || `cwd:${projectKey(cwd)}`;
+  return fromPayload || fromEnv;
 }
 
 function stateFilePath(dataDir: string, sessionId: string): string {
-  const safe = sessionId.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 48);
-  const hash = createHash("sha256").update(sessionId).digest("hex").slice(0, 12);
-  return join(dataDir, STATE_DIR, `${safe || "session"}-${hash}.json`);
+  const hash = createHash("sha256").update(sessionId).digest("hex");
+  return join(dataDir, STATE_DIR, `${hash}.json`);
 }
 
-function defaultWatchState(sessionId: string, cwd: string): ToolWatchState {
+function defaultWatchState(): ToolWatchState {
   return {
     version: 1,
-    sessionId,
-    cwd,
     updatedAt: Date.now(),
     indexCalls: 0,
     lastIndexAt: null,
@@ -390,8 +385,8 @@ function defaultWatchState(sessionId: string, cwd: string): ToolWatchState {
   };
 }
 
-function readWatchState(path: string, sessionId: string, cwd: string): ToolWatchState {
-  const base = defaultWatchState(sessionId, cwd);
+function readWatchState(path: string): ToolWatchState {
+  const base = defaultWatchState();
   try {
     const record = asRecord(JSON.parse(readFileSync(path, "utf8")) as unknown);
     if (!record) return base;
@@ -414,9 +409,9 @@ function readWatchState(path: string, sessionId: string, cwd: string): ToolWatch
 function updateWatchState<T>(
   dataDir: string,
   sessionId: string,
-  cwd: string,
   mutate: (state: ToolWatchState) => T,
 ): T | undefined {
+  if (!sessionId) return mutate(defaultWatchState());
   const path = stateFilePath(dataDir, sessionId);
   try {
     mkdirSync(dirname(path), { recursive: true });
@@ -427,9 +422,7 @@ function updateWatchState<T>(
   if (!release) return undefined;
   try {
     const created = !existsSync(path);
-    const state = readWatchState(path, sessionId, cwd);
-    state.sessionId = sessionId;
-    state.cwd = cwd;
+    const state = readWatchState(path);
     const result = mutate(state);
     state.updatedAt = Date.now();
     try {
@@ -444,10 +437,11 @@ function updateWatchState<T>(
   }
 }
 
-function clearWatchCounters(dataDir: string, sessionId: string, cwd: string): void {
+function clearWatchCounters(dataDir: string, sessionId: string): void {
+  if (!sessionId) return;
   const path = stateFilePath(dataDir, sessionId);
   if (!existsSync(path)) return;
-  updateWatchState(dataDir, sessionId, cwd, (state) => {
+  updateWatchState(dataDir, sessionId, (state) => {
     state.consecutiveSearchCalls = 0;
     state.reminderShown = false;
     state.lastBroadToolUseId = undefined;

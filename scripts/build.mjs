@@ -6,7 +6,7 @@ import { build } from "esbuild";
 
 /**
  * Assembles the installable plugin directory `plugins/zcode-code-index/`:
- * two esbuild bundles (MCP server, index worker), the tree-sitter WASM assets,
+ * esbuild bundles (MCP server, extension and workers), the tree-sitter WASM assets,
  * and the static manifests, hooks and skills from `plugin/`.
  */
 const root = process.cwd();
@@ -43,6 +43,7 @@ await bundle("src/mcp/main.ts", join(outDir, "mcp-server.mjs"));
 await bundle("src/index/worker.ts", join(outDir, "index-worker.mjs"));
 await bundle("src/extension/main.ts", join(outDir, "extension-main.mjs"));
 await bundle("src/admin/summary-worker.ts", join(outDir, "summary-worker.mjs"));
+await bundle("src/usage/worker.ts", join(outDir, "usage-worker.mjs"));
 
 // The grammar list comes from the extractor registry so shipped assets cannot drift from code.
 const grammarListModule = join(root, "dist", "grammars.mjs");

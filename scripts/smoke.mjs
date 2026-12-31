@@ -26,6 +26,7 @@ const summaryPath = join(dataDir, "projects", projectKey, "summary.json");
 // Isolate from the user's real ZCode project database; the smoke test creates its own fixture.
 const projectDbPath = join(dataDir, "zcode-projects.sqlite");
 process.env.ZCODE_CODE_INDEX_PROJECT_DB = projectDbPath;
+process.env.ZCODE_SESSION_DB_PATH = join(dataDir, "sessions.sqlite");
 
 async function createProject() {
   const dir = await mkdtemp(join(tmpdir(), "zcode-code-index-smoke-project-"));
@@ -79,6 +80,7 @@ Unrelated section.
   );
   await write("sql/tasks.sql", "-- tasks\nSELECT '直播审核' FROM tasks\nWHERE active = 1;\n");
   await write("app/Big.java", "package app;\nclass Big {\n" + "  // padding\n".repeat(120) + "  void go() {}\n}\n");
+  await write("app/Other.java", "package app;\nclass Other { void go() {} }\n");
   await write("app/Flow.java", `package app;
 interface AuditTaskRepository extends IRepository<AuditTask> { void submit(); }
 class Flow {
@@ -151,7 +153,7 @@ async function withServer(run) {
   try {
     await call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "0" } });
     send({ method: "notifications/initialized", params: {} });
-    await run(async (name, args) => text(await call("tools/call", { name, arguments: args })));
+    await run(async (name, args, _meta) => text(await call("tools/call", { name, arguments: args, _meta })));
   } finally {
     clearTimeout(timeout);
     responses.close();
@@ -551,6 +553,45 @@ try {
   const managerView = viewDefs.get("index-manager");
   check(Boolean(managerView && commandHandlers.has("open-index-manager")), "extension registers index-manager view and command");
   const callView = (name, args) => managerView.tools[name].run(args ?? {}, {});
+  const noStats = await callView("usage_report");
+  check(noStats.ok && noStats.host.error === "missing" && !noStats.local && !existsSync(join(dataDir, "usage.sqlite")),
+    "usage report handles missing host database and starts opted out");
+  if (!process.argv[2]) {
+    check((await callView("set_usage_enabled", { enabled: true })).ok, "enable offline plugin statistics");
+    const context = { session_id: "sample-session", turn_id: "one-turn", runtime_scope: "main" };
+    const nested = { "com.zcode/request-context": context };
+    const fixture = new DatabaseSync(process.env.ZCODE_SESSION_DB_PATH);
+    fixture.exec(`CREATE TABLE tool_usage(session_id,turn_id,tool_name,status,started_at,completed_at,duration_ms,output_bytes);
+      INSERT INTO tool_usage VALUES('sample-session','one-turn','mcp__code-index__read_symbol','completed',${Date.now() - 10},${Date.now()},10,20);`);
+    fixture.close();
+    await new Promise((done) => {
+      const p = spawn(process.execPath, [serverPath, "hook", "prompt"], { env: hookEnv, stdio: ["pipe", "ignore", "inherit"] });
+      p.once("close", done);
+      p.stdin.end(JSON.stringify({ cwd: project, sessionId: context.session_id, turnId: context.turn_id, prompt: "查找定义" }));
+    });
+    await withServer(async (tool) => {
+      await tool("index_status", {}, nested);
+      await tool("read_symbol", { name: "go" }, nested);
+      await tool("read_symbol", { name: "Big" }, context);
+      await tool("read_symbol", { name: "beta" }, context);
+      await tool("read_symbol", { name: "absentSmokeName" }, context);
+      const before = (await callView("usage_report", { days: 7 })).local;
+      check(before.ambiguous === 1 && before.outlines === 1 && before.recovered === 0 && before.members === 0,
+        "unrelated source cannot resolve an ambiguous declaration or outline");
+      await tool("read_symbol", { file: "app/Big.java", line: 123, name: "go" }, nested);
+      const { local, host } = await callView("usage_report", { days: 1 });
+      check(local.calls === 5 && local.probes === 1 && local.scopes.main === 5 && local.results.empty === 1 &&
+        local.results.source === 2 && local.members === 1 && local.recovered === 1 && local.applicable.hit === 1 &&
+        local.applicable.eligible === 1 && host.shared === 1 && !host.usage,
+        "MCP flat and nested metadata, hook and read-only host facts correlate in the usage worker");
+      check((await callView("set_usage_enabled", { enabled: false })).ok, "stop plugin recording");
+      await tool("search_symbol", { query: "beta" }, context);
+      check((await callView("usage_report")).local.calls === 5, "running MCP sees the switch");
+    });
+    await callView("clear_usage");
+    const after = await callView("usage_report");
+    check(after.local.first === null && !after.local.enabled && after.host.calls === 1, "clearing plugin stats preserves host records");
+  }
   const firstList = await callView("list_projects");
   const listedProject = firstList.projects?.find((item) => item.roots?.some((entry) => entry.root === project));
   check(firstList.ok === true && Boolean(listedProject) && listedProject.current === true, `list_projects -> ${listedProject?.name ?? "missing"} (${firstList.projects?.length ?? 0})`);

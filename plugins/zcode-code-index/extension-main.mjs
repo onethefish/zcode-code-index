@@ -1,7 +1,8 @@
 import { createRequire as __zcodeCreateRequire } from 'node:module'; const require = __zcodeCreateRequire(import.meta.url);
 
 // src/extension/main.ts
-import { join as join13 } from "node:path";
+import { join as join14 } from "node:path";
+import { Worker as Worker3 } from "node:worker_threads";
 
 // src/admin/service.ts
 import { readdirSync, statSync as statSync4 } from "node:fs";
@@ -106,16 +107,16 @@ function readSettings(dataDir) {
     return emptySettings();
   }
 }
-function writeSettings(dataDir, settings) {
-  writeFileAtomicSync(settingsPath(dataDir), `${JSON.stringify(settings, null, 2)}
+function writeSettings(dataDir, settings2) {
+  writeFileAtomicSync(settingsPath(dataDir), `${JSON.stringify(settings2, null, 2)}
 `);
 }
-function projectEnabledFromSettings(settings, projectId, rootKeys) {
+function projectEnabledFromSettings(settings2, projectId, rootKeys) {
   if (projectId) {
-    const direct = settings.zcodeProjects[projectId];
+    const direct = settings2.zcodeProjects[projectId];
     if (direct) return direct.enabled !== false;
   }
-  const entries = rootKeys.map((key) => settings.projects[key]).filter((entry) => Boolean(entry));
+  const entries = rootKeys.map((key) => settings2.projects[key]).filter((entry) => Boolean(entry));
   if (entries.length > 0) return entries.every((entry) => entry.enabled !== false);
   return true;
 }
@@ -124,17 +125,17 @@ function isProjectEnabledFor(dataDir, projectId, rootKeys) {
   return projectEnabledFromSettings(readSettings(dataDir), projectId, rootKeys);
 }
 function setProjectEnabledFor(dataDir, target, enabled) {
-  const settings = readSettings(dataDir);
+  const settings2 = readSettings(dataDir);
   const updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   if (target.projectId) {
-    settings.zcodeProjects[target.projectId] = { enabled, updatedAt };
+    settings2.zcodeProjects[target.projectId] = { enabled, updatedAt };
   }
   for (const root of target.roots) {
     if (!root) continue;
-    settings.projects[projectKey(normalizeRoot(root))] = { enabled, updatedAt };
+    settings2.projects[projectKey(normalizeRoot(root))] = { enabled, updatedAt };
   }
-  writeSettings(dataDir, settings);
-  return settings;
+  writeSettings(dataDir, settings2);
+  return settings2;
 }
 
 // src/index/control.ts
@@ -5073,8 +5074,8 @@ var JavaExtractor = class {
     const name2 = nameText(node.childForFieldName("name"), this.source);
     if (!name2) return this.visitChildren(node);
     const body2 = node.childForFieldName("body");
-    const record = this.canRecord();
-    if (record) {
+    const record2 = this.canRecord();
+    if (record2) {
       this.sink.open({
         name: name2,
         kind,
@@ -5086,7 +5087,7 @@ var JavaExtractor = class {
     }
     this.visitChildren(node, body2);
     if (body2) this.visit(body2);
-    if (record) this.sink.leave();
+    if (record2) this.sink.leave();
   }
   visitField(node) {
     const modifiers = this.modifiers(node);
@@ -5106,8 +5107,8 @@ var JavaExtractor = class {
         this.visitChildren(declarator, nameNode);
         continue;
       }
-      const record = this.canRecord();
-      if (record) {
+      const record2 = this.canRecord();
+      if (record2) {
         this.sink.open({
           name: name2,
           kind: "field",
@@ -5119,15 +5120,15 @@ var JavaExtractor = class {
         });
       }
       this.visitChildren(declarator, nameNode);
-      if (record) this.sink.leave();
+      if (record2) this.sink.leave();
     }
   }
   visitMethod(node) {
     const nameNode = node.childForFieldName("name");
     const name2 = nameText(nameNode, this.source);
     const body2 = node.childForFieldName("body");
-    const record = this.canRecord() && name2 !== void 0;
-    if (record && name2) {
+    const record2 = this.canRecord() && name2 !== void 0;
+    if (record2 && name2) {
       this.sink.open({
         name: name2,
         kind: "method",
@@ -5143,14 +5144,14 @@ var JavaExtractor = class {
       this.visit(body2);
       this.functionDepth--;
     }
-    if (record) this.sink.leave();
+    if (record2) this.sink.leave();
   }
   visitConstructor(node) {
     const nameNode = node.childForFieldName("name");
     const name2 = nameText(nameNode, this.source) ?? this.lastSegment(this.sink.container);
     const body2 = node.childForFieldName("body");
-    const record = this.canRecord() && name2 !== void 0;
-    if (record && name2) {
+    const record2 = this.canRecord() && name2 !== void 0;
+    if (record2 && name2) {
       this.sink.open({
         name: name2,
         kind: "constructor",
@@ -5166,14 +5167,14 @@ var JavaExtractor = class {
       this.visit(body2);
       this.functionDepth--;
     }
-    if (record) this.sink.leave();
+    if (record2) this.sink.leave();
   }
   visitEnumConstant(node) {
     const nameNode = node.childForFieldName("name");
     const name2 = nameText(nameNode, this.source);
     const body2 = childrenByType(node, "class_body")[0];
-    const record = this.canRecord() && name2 !== void 0;
-    if (record && name2) {
+    const record2 = this.canRecord() && name2 !== void 0;
+    if (record2 && name2) {
       this.sink.open({
         name: name2,
         kind: "field",
@@ -5189,7 +5190,7 @@ var JavaExtractor = class {
       this.visit(body2);
       this.anonymousDepth--;
     }
-    if (record) this.sink.leave();
+    if (record2) this.sink.leave();
   }
   visitMethodInvocation(node) {
     const object = node.childForFieldName("object");
@@ -5654,8 +5655,8 @@ var KotlinExtractor = class {
     const name2 = nameNode ? this.text(nameNode) : void 0;
     const body2 = this.directChildOfType(node, "class_body", "enum_class_body");
     const kind = this.classKind(node);
-    const record = this.canRecord(node) && name2 !== void 0;
-    if (record && name2) {
+    const record2 = this.canRecord(node) && name2 !== void 0;
+    if (record2 && name2) {
       this.sink.open({
         name: name2,
         kind,
@@ -5672,12 +5673,12 @@ var KotlinExtractor = class {
       if (!child) continue;
       if (child.id === nameNode?.id) continue;
       if (child.type === "primary_constructor") {
-        this.visitPrimaryConstructor(child, record);
+        this.visitPrimaryConstructor(child, record2);
         continue;
       }
       this.visit(child);
     }
-    if (record) this.sink.leave();
+    if (record2) this.sink.leave();
   }
   visitPrimaryConstructor(node, recordClass) {
     for (let i2 = 0; i2 < node.namedChildCount; i2++) {
@@ -5692,8 +5693,8 @@ var KotlinExtractor = class {
     const name2 = nameNode ? this.text(nameNode) : void 0;
     if (name2) this.localNames.add(name2);
     const binding = childrenByType(node, "binding_pattern_kind")[0];
-    const record = recordClass && binding !== void 0 && name2 !== void 0;
-    if (record && name2) {
+    const record2 = recordClass && binding !== void 0 && name2 !== void 0;
+    if (record2 && name2) {
       this.sink.open({
         name: name2,
         kind: "property",
@@ -5708,14 +5709,14 @@ var KotlinExtractor = class {
       if (!child || child.id === nameNode?.id) continue;
       this.visit(child);
     }
-    if (record) this.sink.leave();
+    if (record2) this.sink.leave();
   }
   visitObjectDeclaration(node) {
     const nameNode = this.directTypeIdentifier(node);
     const name2 = nameNode ? this.text(nameNode) : void 0;
     const body2 = this.directChildOfType(node, "class_body");
-    const record = this.canRecord(node) && name2 !== void 0;
-    if (record && name2) {
+    const record2 = this.canRecord(node) && name2 !== void 0;
+    if (record2 && name2) {
       this.sink.open({
         name: name2,
         kind: "object",
@@ -5732,14 +5733,14 @@ var KotlinExtractor = class {
       if (!child || child.id === nameNode?.id) continue;
       this.visit(child);
     }
-    if (record) this.sink.leave();
+    if (record2) this.sink.leave();
   }
   visitCompanionObject(node) {
     const nameNode = this.directTypeIdentifier(node);
     const name2 = nameNode ? this.text(nameNode) : "Companion";
     const body2 = this.directChildOfType(node, "class_body");
-    const record = this.canRecord(node);
-    if (record) {
+    const record2 = this.canRecord(node);
+    if (record2) {
       this.sink.open({
         name: name2,
         kind: "object",
@@ -5754,7 +5755,7 @@ var KotlinExtractor = class {
       if (!child || child.id === nameNode?.id) continue;
       this.visit(child);
     }
-    if (record) this.sink.leave();
+    if (record2) this.sink.leave();
   }
   visitObjectLiteral(node) {
     this.anonymousDepth++;
@@ -5765,8 +5766,8 @@ var KotlinExtractor = class {
     const nameNode = this.directSimpleIdentifier(node);
     const name2 = nameNode ? this.text(nameNode) : void 0;
     const body2 = this.directChildOfType(node, "class_body");
-    const record = this.canRecord(node) && name2 !== void 0;
-    if (record && name2) {
+    const record2 = this.canRecord(node) && name2 !== void 0;
+    if (record2 && name2) {
       this.sink.open({
         name: name2,
         kind: "field",
@@ -5787,13 +5788,13 @@ var KotlinExtractor = class {
         this.visit(child);
       }
     }
-    if (record) this.sink.leave();
+    if (record2) this.sink.leave();
   }
   visitTypeAlias(node) {
     const nameNode = this.directTypeIdentifier(node);
     const name2 = nameNode ? this.text(nameNode) : void 0;
-    const record = this.canRecord(node) && name2 !== void 0;
-    if (record && name2) {
+    const record2 = this.canRecord(node) && name2 !== void 0;
+    if (record2 && name2) {
       this.sink.open({
         name: name2,
         kind: "type_alias",
@@ -5810,14 +5811,14 @@ var KotlinExtractor = class {
       if (!child || child.id === nameNode?.id) continue;
       this.visit(child);
     }
-    if (record) this.sink.leave();
+    if (record2) this.sink.leave();
   }
   visitFunction(node) {
     const nameNode = this.directSimpleIdentifier(node);
     const name2 = nameNode ? this.text(nameNode) : void 0;
     const body2 = this.directChildOfType(node, "function_body");
-    const record = this.canRecord(node) && name2 !== void 0;
-    if (record && name2) {
+    const record2 = this.canRecord(node) && name2 !== void 0;
+    if (record2 && name2) {
       this.sink.open({
         name: name2,
         kind: "function",
@@ -5834,7 +5835,7 @@ var KotlinExtractor = class {
       if (!child || child.id === nameNode?.id) continue;
       this.visit(child);
     }
-    if (record) this.sink.leave();
+    if (record2) this.sink.leave();
   }
   visitProperty(node) {
     const binding = childrenByType(node, "binding_pattern_kind")[0];
@@ -5843,8 +5844,8 @@ var KotlinExtractor = class {
     const name2 = nameNode ? this.text(nameNode) : void 0;
     const rawTokens = this.modifierInfo(node).raw;
     const isConstant = rawTokens.includes("const") || binding !== void 0 && this.text(binding).trim() === "val";
-    const record = this.canRecord(node) && name2 !== void 0;
-    if (record && name2) {
+    const record2 = this.canRecord(node) && name2 !== void 0;
+    if (record2 && name2) {
       this.sink.open({
         name: name2,
         kind: isConstant ? "constant" : "variable",
@@ -5863,7 +5864,7 @@ var KotlinExtractor = class {
       }
     }
     this.visitChildren(node);
-    if (record) this.sink.leave();
+    if (record2) this.sink.leave();
   }
   visitSecondaryConstructor(node) {
     const name2 = this.lastSegment(this.sink.container) ?? "constructor";
@@ -5877,8 +5878,8 @@ var KotlinExtractor = class {
     })();
     const endNode = delegation ?? body2;
     const end = endNode ? endNode.startIndex : node.endIndex;
-    const record = this.canRecord(node);
-    if (record) {
+    const record2 = this.canRecord(node);
+    if (record2) {
       this.sink.open({
         name: name2,
         kind: "constructor",
@@ -5889,7 +5890,7 @@ var KotlinExtractor = class {
       });
     }
     this.visitChildren(node);
-    if (record) this.sink.leave();
+    if (record2) this.sink.leave();
   }
   visitParameter(node) {
     const nameNode = this.directSimpleIdentifier(node);
@@ -9132,8 +9133,8 @@ function sameStamp(a, b) {
 }
 function isIndexSummary(value) {
   if (typeof value !== "object" || value === null) return false;
-  const record = value;
-  return typeof record.exists === "boolean" && typeof record.filesTotal === "number" && typeof record.filesIndexed === "number" && typeof record.symbols === "number" && typeof record.refs === "number" && typeof record.docSections === "number";
+  const record2 = value;
+  return typeof record2.exists === "boolean" && typeof record2.filesTotal === "number" && typeof record2.filesIndexed === "number" && typeof record2.symbols === "number" && typeof record2.refs === "number" && typeof record2.docSections === "number";
 }
 function readSummaryCache(projectDir) {
   const dbPath = indexDbPath(projectDir);
@@ -10769,7 +10770,7 @@ var IndexAdminService = class {
     }
   }
   list(currentWorkspaces2 = []) {
-    const settings = readSettings(this.dataDir);
+    const settings2 = readSettings(this.dataDir);
     const entries = /* @__PURE__ */ new Map();
     const byRoot = /* @__PURE__ */ new Map();
     const addRoot = (entry, root) => {
@@ -10909,7 +10910,7 @@ var IndexAdminService = class {
         docSections: job.docSections
       } : summary;
       const rootKeys = entry.roots.map((item) => item.key);
-      const enabled = entry.projectId ? projectEnabledFromSettings(settings, entry.projectId, rootKeys) : entry.roots[0] ? projectEnabledFromSettings(settings, null, [entry.roots[0].key]) : true;
+      const enabled = entry.projectId ? projectEnabledFromSettings(settings2, entry.projectId, rootKeys) : entry.roots[0] ? projectEnabledFromSettings(settings2, null, [entry.roots[0].key]) : true;
       projects.push({
         key: entry.key,
         projectId: entry.projectId,
@@ -11181,18 +11182,91 @@ function describe5(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
+// src/usage/store.ts
+import { randomUUID as randomUUID2 } from "node:crypto";
+import { existsSync as existsSync4, mkdirSync as mkdirSync2 } from "node:fs";
+import { join as join13 } from "node:path";
+import { DatabaseSync as DatabaseSync4 } from "node:sqlite";
+
+// src/usage/common.ts
+var DAY = 864e5;
+var TOOLS = [
+  "search_text",
+  "search_file",
+  "search_docs",
+  "search_symbol",
+  "read_symbol",
+  "find_references",
+  "analyze_calls",
+  "get_symbol_at",
+  "get_file_structure"
+];
+var PREFIXES = ["mcp__plugin_zcode-code-index_code-index__", "mcp__code-index__"];
+var HOST_TOOLS = /* @__PURE__ */ new Map();
+for (const prefix of PREFIXES) {
+  for (const tool of [...TOOLS, "index_status"]) HOST_TOOLS.set(prefix + tool, tool);
+}
+
+// src/usage/store.ts
+var RETENTION = 7 * DAY;
+var usagePath = (dir) => join13(dir, "usage.sqlite");
+function settings(db) {
+  const row = db.prepare("SELECT enabled, salt, generation FROM usage_settings WHERE id=1").get();
+  if (!row || typeof row.salt !== "string" || typeof row.generation !== "string") throw new Error("usage settings unavailable");
+  return row;
+}
+function changeUsage(dir, action) {
+  const path = usagePath(dir);
+  if (action !== true && !existsSync4(path)) return;
+  let db;
+  try {
+    mkdirSync2(dir, { recursive: true });
+    const fresh = !existsSync4(path);
+    db = new DatabaseSync4(path, { timeout: 300 });
+    db.exec("PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON; BEGIN IMMEDIATE");
+    if (fresh) {
+      db.exec(`
+        CREATE TABLE usage_settings (id INTEGER PRIMARY KEY, enabled INTEGER, salt TEXT, generation TEXT);
+        CREATE TABLE events (
+          at INTEGER, turn TEXT, scope TEXT, name TEXT, outcome TEXT, duration INTEGER, bytes INTEGER,
+          truncated INTEGER, partial INTEGER, stale INTEGER, trackable INTEGER, recovered INTEGER, member INTEGER,
+          enabled INTEGER, guided INTEGER
+        ) STRICT;
+        CREATE INDEX events_at ON events(at);
+      `);
+      db.prepare("INSERT INTO usage_settings VALUES (1, 0, ?, ?)").run(randomUUID2(), randomUUID2());
+    }
+    settings(db);
+    if (action === "clear") {
+      db.exec("DELETE FROM events");
+      db.prepare("UPDATE usage_settings SET salt=?, generation=? WHERE id=1").run(randomUUID2(), randomUUID2());
+    } else {
+      db.prepare("UPDATE usage_settings SET enabled=?, generation=? WHERE id=1").run(Number(action), randomUUID2());
+      prune(db);
+    }
+    db.exec("COMMIT");
+  } catch {
+    throw new Error("Usage storage unavailable");
+  } finally {
+    db?.close();
+  }
+}
+function prune(db) {
+  db.prepare("DELETE FROM events WHERE at < ?").run(Date.now() - RETENTION);
+}
+
 // src/extension/main.ts
 var service;
 var workspaceSubscription;
 async function activate(ctx) {
   if (service) await deactivate();
   const dataDir = ctx.extension.dataPath;
-  const log = createLogger(join13(dataDir, "logs", "index.log"), "admin");
+  const log = createLogger(join14(dataDir, "logs", "index.log"), "admin");
   const admin = new IndexAdminService({
     dataDir,
     pluginRoot: ctx.extension.path,
     log,
-    summaryWorkerPath: join13(ctx.extension.path, "summary-worker.mjs")
+    summaryWorkerPath: join14(ctx.extension.path, "summary-worker.mjs")
   });
   service = admin;
   const tool = (description, inputSchema, handler) => ({
@@ -11212,6 +11286,27 @@ async function activate(ctx) {
   ctx.views.register("index-manager", {
     entry: "./extension-view-index-manager.js",
     tools: {
+      usage_report: tool(
+        "Read an offline usage snapshot for this device",
+        { type: "object", properties: { days: { type: "integer", enum: [1, 7, 30] } } },
+        ({ days = 30 }) => {
+          if (days !== 1 && days !== 7 && days !== 30) throw new Error("Invalid range");
+          return loadUsage(ctx.extension.path, dataDir, days);
+        }
+      ),
+      set_usage_enabled: tool(
+        "Opt in or out of local plugin statistics",
+        { type: "object", properties: { enabled: { type: "boolean" } }, required: ["enabled"] },
+        ({ enabled }) => {
+          if (typeof enabled !== "boolean") throw new Error("Invalid switch");
+          changeUsage(dataDir, enabled);
+        }
+      ),
+      clear_usage: tool(
+        "Clear only local plugin statistics",
+        { type: "object", properties: {} },
+        () => changeUsage(dataDir, "clear")
+      ),
       list_projects: tool(
         "List ZCode projects (all their source folders), standalone folders, their index switch, stats and running job",
         { type: "object", properties: {} },
@@ -11292,6 +11387,23 @@ async function activate(ctx) {
     ctx.log.info(`zcode-code-index admin ready (${dataDir})`);
   } catch {
   }
+}
+function loadUsage(root, dir, days) {
+  return new Promise((resolve3, reject) => {
+    const worker = new Worker3(join14(root, "usage-worker.mjs"), { workerData: { dir, days } });
+    const fail = () => reject(new Error("Usage report unavailable"));
+    const timer = setTimeout(() => {
+      void worker.terminate();
+      fail();
+    }, 1e4);
+    worker.once("message", (report) => {
+      worker.off("exit", fail);
+      resolve3(report);
+    });
+    worker.once("error", fail);
+    worker.once("exit", fail);
+    worker.once("exit", () => clearTimeout(timer));
+  });
 }
 async function deactivate() {
   const current = service;

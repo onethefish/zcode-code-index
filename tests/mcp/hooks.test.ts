@@ -12,6 +12,8 @@ import {
   SUBAGENT_GUIDANCE_MARKER,
 } from "../../src/mcp/hooks.js";
 import { clearZcodeProjectsCache } from "../../src/projects/zcode-projects.js";
+import { usageReport } from "../../src/usage/report.js";
+import { changeUsage } from "../../src/usage/store.js";
 import { normalizeRoot, projectKey } from "../../src/util/paths.js";
 
 async function write(root: string, relativePath: string, content: string): Promise<void> {
@@ -323,10 +325,46 @@ describe("PreToolUse / PostToolUse hooks", () => {
   );
 
   it.each(["read_symbol", "search_text"])("resets broad search reminders on %s", async (name) => {
-    const grep = { tool_name: "Grep", tool_input: { pattern: "x" } };
+    const sessionId = "reset-session";
+    const grep = { sessionId, tool_name: "Grep", tool_input: { pattern: "x" } };
     await hook("pre-tool", grep);
-    await hook("pre-tool", { tool_name: `mcp__plugin_zcode-code-index_code-index__${name}` });
+    await hook("pre-tool", { sessionId, tool_name: `mcp__plugin_zcode-code-index_code-index__${name}` });
     expect(await hook("pre-tool", grep)).toBeUndefined();
     expect(hookSpecific(await hook("pre-tool", grep))?.additionalContext).toContain("since your last index query");
+  });
+
+  it("never infers sessions from a shared working directory", async () => {
+    changeUsage(dataDir, true);
+    await hook("prompt", { prompt: "谁调用它", turnId: "t1" });
+    for (let n = 0; n < 3; n++) expect(await hook("pre-tool", { tool_name: "Grep" })).toBeUndefined();
+    const r = usageReport(dataDir, 7, Date.now(), join(dataDir, "absent")).local!;
+    expect(r.missingPrompts).toBe(1);
+    expect(r.applicable.eligible).toBe(0);
+  });
+
+  it("counts unadopted questions, actual guidance, attempts and dispatches separately", async () => {
+    changeUsage(dataDir, true);
+    const ids = { sessionId: "s1", turnId: "t1" };
+    await hook("session-start", ids);
+    await hook("prompt", { ...ids, prompt: "谁调用它" });
+    await hook("prompt", { ...ids, prompt: "谁调用它" });
+    await hook("prompt", { ...ids, turnId: "t2", prompt: "直播审核执行流程" });
+    await hook("prompt", { ...ids, turnId: "t3", prompt: "查一下文档" });
+    await hook("prompt", { ...ids, turnId: "t4", prompt: "执行 npm test" });
+    await hook("pre-tool", { ...ids, toolName: "Agent", toolInput: { subagent_type: INDEX_EXPLORER_AGENT_NAME } });
+    await hook("pre-tool", { ...ids, toolName: "mcp__other__search_symbol" });
+    await hook("pre-tool", { ...ids, toolName: "mcp__code-index__index_status" });
+    await hook("pre-tool", { ...ids, toolName: "mcp__code-index__read_symbol" });
+    await hook("pre-tool", { ...ids, toolName: "Grep" });
+    await hook("pre-tool", { ...ids, toolName: "Grep" });
+    await hook("post-tool", { session_id: "s2", turn_id: "t1", tool_name: "Glob", tool_response: { truncated: true } });
+    setProjectEnabledByKey(dataDir, projectKey(project), false);
+    await hook("prompt", { ...ids, turnId: "t5", prompt: "查找定义" });
+    const r = usageReport(dataDir, 7, Date.now(), join(dataDir, "absent")).local!;
+    expect(r.applicable).toMatchObject({ eligible: 3, used: 0, hit: 0, guided: 3, dispatched: 1, attempted: 1, reminded: 1 });
+    expect(r.questions.map(q => q.eligible)).toEqual([0, 1, 1, 1, 1]);
+    expect(r.hooks).toMatchObject({ session: 1, prompt: 6, statusAttempt: 1, attempt: 1, dispatch: 1, repeat: 1, large: 1 });
+    expect(r.disabledPrompts).toBe(1);
+    expect(r.promptGuides).toBe(4);
   });
 });

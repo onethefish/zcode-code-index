@@ -45,7 +45,17 @@ src/util           路径、日志、原子写
 | 延迟删除请求 | `<dataDir>/projects/<key>/control.json` | 面板写；MCP 进程在维护轮询中关闭自身句柄后删除索引文件并清除请求 |
 | 管理任务进度 | `IndexAdminService.jobs`（扩展进程内存） | 面板轮询 `list_projects` 读取；任务结束保留最近结果 |
 | 管理面板统计缓存 | `<dataDir>/projects/<key>/summary.json` | `IndexPipeline` 在扫描 / 索引（节流）/ 结束 / 关闭时写入；记录 `index.sqlite` 与 WAL 的 size/mtime 签名；`IndexAdminService` 只读它，不打开索引库；缓存缺失且库较大时由 `summary-worker.mjs` 后台计算并回写 |
-| 预工具 hook 会话统计 | `<dataDir>/hook-state/<session>.json` | `PreToolUse` 写入本会话索引工具调用次数、连续未使用索引的大范围搜索次数、当前连续段是否已提醒；`PostToolUse` 读取后按需补发提醒；7 天过期清理 |
+| Hook 提醒状态 | `<dataDir>/hook-state/<会话摘要>.json` | 仅用于控制提醒和去重。派发或状态查询会重置计数。新文件不含原始会话 ID、工具调用 ID 和工作目录。缺少会话 ID 时不跨调用累计。7 天过期清理 |
+| 宿主用量 | `~/.zcode/cli/db/db.sqlite` 或 `ZCODE_SESSION_DB_PATH` | 只读三张用量表，按需在独立 worker 中汇总。无写入、迁移或读写模式回退 |
+| 插件分析 | `<dataDir>/usage.sqlite` | 首次选择开启才创建。独立于项目开关、索引和提醒状态。仅扩展视图可切换或清除 |
+
+## 使用分析的数据流
+
+1. 视图工具 `usage_report` 接受 1、7、30 天窗口。一次性 `usage-worker.mjs` 读取统计快照后退出。项目列表轮询和 MCP 调用不打开宿主会话库。`src/usage/host.ts` 使用只读连接、`query_only` 和读事务，限制等锁时间。对已知工具筛选后按 `(session_id, turn_id)` 分组，再分别关联轮次、主轮模型请求、首次完成后的各类工具。宿主的 `turn_usage` 以此组合为主键。模型或轮次表不兼容时仍显示可用指标。
+2. `src/mcp/main.ts` 的统一入口只在开启时对实际响应分类。计量最终文本，嵌套 `calls.truncated` 也算截断。定位声明失败附带的附近候选与明确的歧义分开处理。只在内存比对文件、行、列、名称、类型组成的摘要。仅接受同一进程、同一轮、同一运行范围内，开始时间晚于候选返回的源码读取。最多缓存 256 个轮次范围，每组最多 256 个候选和 256 个成员。进程重启、开关变化或淘汰会使未完成关联失效。
+3. MCP 优先从 `ctx.mcpReq._meta["com.zcode/request-context"]` 读取 `session_id`、`turn_id` 和 `runtime_scope`，兼容扁平元数据。Hook 使用载荷内的驼峰或下划线字段。用插件库中的随机密钥为会话与轮次组合计算 HMAC。返回面板的只有汇总，不传密钥或轮次标识。缺少 ID 时不使用目录、PID 或时间推断。
+4. `UserPromptSubmit` 只记录规则类别，混合问题按流程、文档、引用与调用、定义与结构、其他的优先级归入一类。按轮累计采用、命中、引导、提醒、尝试、派发和实际状态查询，未分类和关闭项目单列。既有 `PreToolUse` 提醒状态中的 `indexCalls` 不作为采用证据。
+5. `src/usage/store.ts` 只写固定字段。MCP 将数值与枚举交给下一次事件循环写入，Hook 在短事务内写入。开关和清除操作更换记录代次，迟到的旧写入会丢弃。清除还会重置关联密钥。写入和切换时清理 7 天前的事件，报表始终排除过期记录。锁冲突或损坏时跳过统计，插件工具和 Hook 仍返回原结果。
 
 ## 事件顺序
 

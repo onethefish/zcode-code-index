@@ -168,6 +168,37 @@
     .loading[hidden] { display: none; }
     .list::-webkit-scrollbar { width: 8px; }
     .list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; }
+    [hidden] { display: none !important; }
+    .nav, .range { display: flex; align-items: center; gap: 4px; }
+    .nav { border-bottom: 1px solid var(--border); }
+    .nav button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; height: 30px; }
+    .nav button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+    #usage-range { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+    .range { background: var(--bg-soft); border-radius: var(--radius-sm); padding: 2px; }
+    .range button { height: 23px; background: transparent; color: var(--muted); border-color: transparent; }
+    .range button[aria-pressed=true] { background: var(--card); color: var(--fg); border-color: var(--border); }
+    #usage { font-variant-numeric: tabular-nums; }
+    #usage .card { min-width: 0; gap: 8px; }
+    #usage h2 { font-size: 13px; font-weight: 600; margin: 0; }
+    .usage-note { color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
+    .usage-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+    @media (max-width: 525px) { .usage-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 280px) { .usage-grid { grid-template-columns: 1fr; } }
+    .usage-grid .stat { padding: 8px 10px; }
+    .usage-grid .k { font-size: 11px; white-space: normal; }
+    .usage-grid .v { font-size: 15px; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; }
+    .usage-grid small { color: var(--muted); font-size: 11px; font-weight: normal; }
+    #usage summary { cursor: pointer; color: var(--accent); padding: 3px 0; }
+    .table-wrap { max-width: 100%; overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+    #usage table { width: 100%; border-spacing: 0; white-space: nowrap; font-size: 11.5px; text-align: right; }
+    #usage th, #usage td { padding: 5px 7px; border-bottom: 1px solid var(--border); }
+    #usage th { color: var(--muted); font-size: 11px; font-weight: 500; }
+    #usage tr:last-child td { border-bottom: 0; }
+    #usage tr > :first-child { position: sticky; left: 0; background: var(--card); text-align: left; padding-left: 0; }
+    #usage tbody tr:hover td { background: var(--bg-soft); }
+    #usage .meter { height: 3px; background: var(--accent-soft); margin: 3px 0; border-radius: 2px; }
+    #usage .meter i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+    #usage .card-top { align-items: center; }
   </style>
 </head>
 <body>
@@ -189,10 +220,19 @@
       </div>
     </header>
 
+    <nav class="nav">
+      <button class="btn" id="projects-tab" type="button" aria-controls="list" aria-pressed="true"></button>
+      <button class="btn" id="usage-tab" type="button" aria-controls="usage" aria-pressed="false"></button>
+    </nav>
     <section class="summary" id="summary"></section>
+    <section id="usage-range" hidden>
+      <div class="range" id="period"></div>
+      <span class="usage-note" id="as-of"></span>
+    </section>
 
     <div id="notice" class="notice" hidden></div>
 
+    <main id="usage" class="list" hidden></main>
     <main id="list" class="list"></main>
     <div id="loading" class="loading" hidden></div>
     <div id="empty" class="empty" hidden>
@@ -326,6 +366,11 @@
 
       var state = {
         locale: "zh",
+        analytics: false,
+        days: 30,
+        report: null,
+        fetching: false,
+        confirmClear: false,
         projects: [],
         dataDir: "",
         loading: false,
@@ -418,7 +463,7 @@
           if (next !== state.locale) {
             state.locale = next;
             renderChrome();
-            if (state.loadedOnce) render();
+            render();
           }
         }
       }
@@ -470,7 +515,14 @@
       function renderChrome() {
         document.documentElement.lang = state.locale === "zh" ? "zh-CN" : "en";
         $("title").textContent = t("title");
-        $("subtitle").textContent = t("subtitle");
+        $("subtitle").textContent = state.analytics ? tr("本机所有项目 · 离线汇总", "All projects on this device · Offline") : t("subtitle");
+        $("projects-tab").textContent = t("projects");
+        $("usage-tab").textContent = tr("使用分析", "Usage");
+        $("projects-tab").setAttribute("aria-pressed", String(!state.analytics));
+        $("usage-tab").setAttribute("aria-pressed", String(state.analytics));
+        $("summary").hidden = $("list").hidden = state.analytics;
+        $("usage").hidden = $("usage-range").hidden = !state.analytics;
+        if (state.analytics) $("empty").hidden = true;
         $("refresh").textContent = t("refresh");
         $("emptyText").textContent = t("empty");
       }
@@ -624,7 +676,236 @@
         return html;
       }
 
+      function tr(zh, en) { return state.locale === "zh" ? zh : en; }
+      function number(n) { return n == null ? "—" : fmtNumber(n); }
+      function ratio(n, total) { return total ? number(Math.round(n * 1000 / total) / 10) + "%" : "—"; }
+      function count(n, total) { return number(n) + " / " + number(total); }
+      function note(text) { return '<div class="usage-note">' + esc(text) + '</div>'; }
+      function details(label, html) { return '<details><summary>' + esc(label) + '</summary>' + html + '</details>'; }
+      function section(title, html, action) {
+        return '<section class="card"><div class="card-top"><h2>' + esc(title) + '</h2>' + (action || "") + '</div>' + html + '</section>';
+      }
+      function grid(items) {
+        return '<div class="usage-grid">' + items.map(function (item) {
+          return '<div class="stat"><div class="k">' + esc(item[0]) + '</div><div class="v">' + esc(item[1]) +
+            '</div>' + (item[2] ? '<small>' + esc(item[2]) + '</small>' : '') + '</div>';
+        }).join("") + '</div>';
+      }
+      function table(labels, rows, total) {
+        return '<div class="table-wrap" tabindex="0"><table><thead><tr>' +
+          labels.map(function (s) { return '<th scope="col">' + esc(s) + '</th>'; }).join("") +
+          '</tr></thead><tbody>' + rows.map(function (row) {
+            return '<tr>' + row.map(function (value, i) {
+              const bar = !i && total ? '<div class="meter"><i style="width:' + (100 * row[1] / total) + '%"></i></div>' : "";
+              return '<td>' + esc(typeof value === "string" ? value : number(value)) + bar + '</td>';
+            }).join("") + '</tr>';
+          }).join("") + '</tbody></table></div>';
+      }
+
+      function hostPanel(host) {
+        const title = tr("宿主记录", "Host activity");
+        const calls = tr("调用", "Calls"), turns = tr("轮次", "Turns"), bytes = tr("返回字节", "Bytes");
+        const tool = tr("工具", "Tool"), complete = tr("完成", "Done"), error = tr("异常", "Errors");
+        if (host.error) {
+          const reasons = {
+            missing: tr("找不到本机 ZCode 会话库。", "ZCode session database not found."),
+            schema: tr("会话库缺少兼容的用量表或字段。", "Incompatible usage schema."),
+            busy: tr("会话库正被占用，稍后可刷新重试。", "Database busy. Refresh to retry."),
+            unavailable: tr("无法只读打开会话库，请检查权限和数据库。", "Check database access and permissions.")
+          };
+          return section(title, note(reasons[host.error]) + note(tr("宿主用量未知。插件统计可独立使用。", "Host usage unknown. Plugin statistics are independent.")));
+        }
+        const coverage = tr(`按调用开始时间统计，覆盖 ${host.days} 个活跃日。排除 ${host.probes} 次状态查询，${host.unlinked} 次调用缺少会话或轮次标识。`,
+          `By start time across ${host.days} active days. ${host.probes} status checks excluded. ${host.unlinked} calls lack session or turn IDs.`);
+        if (!host.calls) return section(title, note(tr("这段时间没有可识别的索引查询或读取。", "No recognized queries or reads in this range.")) + note(coverage));
+        const active = host.tools.filter(r => r.calls);
+        const timing = table([tool, tr("计时样本", "Timed"), "P50 ms", "P95 ms", tr("最大 ms", "Max ms"), tr("体积样本", "Sized")],
+          active.map(r => [r.name, count(r.timed, r.completed), r.median, r.p95, r.max, count(r.measured, r.calls)]));
+        let html = section(title, grid([
+          [tr("查询与读取", "Queries & reads"), number(host.calls), tr(`${host.sessions} 个会话 · ${host.turns} 轮`, `${host.sessions} sessions · ${host.turns} turns`)],
+          [tr("宿主完成", "Completed"), count(host.completed, host.calls), tr(`异常 ${host.errors} · 取消 ${host.cancelled}`, `${host.errors} errors · ${host.cancelled} cancelled`)],
+          [tr("中位耗时", "Median time"), number(host.median) + " ms", tr(`已完成且计时 ${host.timed} 次`, `${host.timed} timed completions`)],
+          [bytes, number(host.bytes), tr(`有记录 ${host.measured} 次`, `${host.measured} measured`)]
+        ]) + table([tool, calls, complete, error, bytes],
+          active.map(r => [r.name, r.calls, r.completed, r.errors, r.bytes]), host.calls) +
+          details(tr("耗时、未完成调用与样本覆盖", "Timing, incomplete calls and coverage"), timing +
+            table([tool, tr("取消", "Cancelled"), tr("其他", "Other")], active.map(r => [r.name, r.cancelled, r.other]))) + note(coverage) +
+          note(tr("仅识别两个已知 MCP 前缀下的九种工具，表中仅列有调用的工具。完成只表示宿主执行结束，其他含运行中。", "Two known MCP prefixes and nine tools. Only active tools shown. Completed calls can return misses. Other includes running calls.")));
+        if (!host.turns) return html + section(tr("同轮用量", "Turn usage"), note(tr("缺少可关联轮次，无法统计。", "No linkable turns.")));
+        const u = host.usage, m = host.models;
+        const cost = u ? grid([
+          [tr("关联轮次", "Matched turns"), count(u.matched, host.turns), tr(`已完成 ${u.completed} 轮`, `${u.completed} completed`)],
+          [tr("模型请求", "Requests"), number(u.requests)],
+          [tr("全轮工具调用", "All tool calls"), number(u.tools)],
+          [tr("总 Token", "Total tokens"), number(u.tokens)],
+          [tr("输入 Token", "Input tokens"), number(u.input)],
+          [tr("其中缓存读取", "Cached input"), number(u.cached)],
+          [tr("输出 Token", "Output tokens"), number(u.output)],
+          [tr("整轮累计耗时", "Turn time"), number(u.duration) + " ms", tr(`有记录 ${u.timed} 轮`, `${u.timed} timed`)]
+        ]) : note(tr("turn_usage 不兼容，整轮用量未知。", "Incompatible turn_usage. Turn usage unknown."));
+        const model = m ? note(tr(`main_turn 独立核对 · ${count(m.matched, host.turns)} 轮，${number(m.requests)} 次请求，${number(m.tokens)} Token。`,
+          `Separate main_turn check · ${count(m.matched, host.turns)} turns, ${number(m.requests)} requests, ${number(m.tokens)} tokens.`)) :
+          note(tr("model_usage 不兼容，无法独立核对。", "Incompatible model_usage. Cross-check unavailable."));
+        html += section(tr("同轮用量", "Whole-turn usage"), note(tr("按会话和轮次去重，包含同轮全部工作。不能据此计算插件消耗或节省量。缓存已计入输入，核对值不累加。", "Each session and turn pair counts once, including other work. No plugin cost or savings can be inferred. Input includes cache reads. Cross-checks are separate.")) + cost + model);
+        return html + section(tr("同轮后续工具", "Subsequent tools"), note(tr(`有首次完成时间的轮次为 ${count(host.eligible, host.turns)}。只计此后启动的工具，各行轮次可重叠。后续阅读可能用于核实。`,
+          `${count(host.eligible, host.turns)} turns have a first completion. Counts later starts only. Turns may overlap. Reads may verify results.`)) +
+          (host.eligible ? table([tool, turns, calls, bytes, tr("体积样本", "Sized")], host.later.map(r => [r.name, r.turns, r.calls, r.bytes, r.measured])) : ""));
+      }
+
+      function usageButton(action, label, cls, attrs) {
+        return '<button type="button" class="btn ' + (cls || "") + '" data-usage="' + action + '" ' +
+          (state.fetching ? "disabled " : "") + (attrs || "") + '>' + esc(label) + '</button>';
+      }
+
+      function pluginControl(report) {
+        const r = report.local, on = !!(r && r.enabled);
+        const title = tr("插件统计", "Plugin statistics");
+        if (report.localError) return section(title, note(tr("统计文件不可用，开关状态未知。请稍后刷新。", "Statistics unavailable. Setting unknown. Refresh to retry.")));
+        let controls = usageButton("toggle", on ? tr("停止记录", "Stop recording") : tr("开启统计", "Enable"), on ? "" : "primary");
+        if (r) controls += usageButton("clear", tr("清除统计", "Clear"), "danger");
+        if (state.confirmClear) controls = usageButton("confirm", tr("确认清除", "Confirm clear"), "danger solid") + usageButton("cancel", t("cancel"));
+        let body = note(tr("仅本机记录结果类别、计数、耗时、字节与匿名轮次标识，最多统计近 7 天。关闭后停止新增，清除只影响插件统计。", "Local only. Records categories, counts, timing, sizes and pseudonymous turns for up to 7 days. Stopping preserves history. Clearing affects plugin statistics only."));
+        if (state.confirmClear) body = '<div class="notice warn">' + tr("将清除所有日期的插件统计。开关、索引和宿主记录保持不变。", "Clear plugin statistics for all dates? Settings, indexes and host records will stay intact.") + '</div>';
+        else if (r && r.first) body += note(tr("所选时段首条记录 · ", "First record in range · ") + fmtTime(r.first));
+        else body += note(on ? tr("尚无记录。使用索引后点刷新查看。", "No records yet. Refresh after using the index.") :
+          tr("开启后可查看工具命中、同轮恢复和采用率。", "Enable to see hits, recovery and adoption."));
+        return section(title + " · " + (on ? tr("记录中", "On") : tr("已关闭", "Off")), body, '<div class="card-actions">' + controls + '</div>');
+      }
+
+      function resultsPanel(r, host) {
+        const pct = tr("命中率", "Hit rate"), calls = tr("调用", "Calls"), empty = tr("空结果", "Empty");
+        const tool = tr("工具", "Tool"), amb = tr("歧义", "Ambiguous"), cut = tr("截断", "Truncated");
+        const tools = r.tools.filter(row => row.calls);
+        let body = grid([
+          [pct, ratio(r.hits, r.calls), count(r.hits, r.calls)],
+          [tr("歧义恢复率", "Recovery"), ratio(r.recovered, r.ambiguous), count(r.recovered, r.ambiguous)],
+          [tr("大纲后读成员", "Member read"), ratio(r.members, r.outlines), count(r.members, r.outlines)],
+          [tr("服务端 P50", "Server P50"), number(r.median) + " ms", number(r.bytes) + " B"]
+        ]);
+        body += note(tr("命中率按非空匹配、源码或类型大纲占查询回调的比例计算。空引用也可能正确。恢复只计同轮后续读到所列候选或成员源码的轮次，分母仅含可跟踪轮次。", "Hits include matches, source or type outlines across query callbacks. Empty references may be correct. Recovery requires a later source read of a listed candidate or member in the same trackable turn."));
+        if (tools.length) {
+          body += table([tool, calls, pct, empty, amb], tools.map(row =>
+            [row.name, row.calls, ratio(row.hits, row.calls), row.results.empty, row.results.ambiguous]), r.calls);
+          body += note(tr(`截断 ${r.truncated} 次 · 索引未完成 (partial) ${r.partial} 次 · 扫描过期 (stale) ${r.stale} 次`,
+            `Truncated ${r.truncated} · Partial index ${r.partial} · Stale scan ${r.stale}`));
+          body += details(tr("结果分类、索引状态与输出体积", "Outcomes, index state and output size"),
+            table([tool, cut, "partial", "stale"], tools.map(row => [row.name, row.truncated, row.partial, row.stale])) +
+            table([tool, tr("匹配", "Match"), tr("源码", "Source"), tr("大纲", "Outline"), tr("仅部分匹配", "Partial only"),
+              t("disabled"), tr("参数错误", "Invalid"), tr("异常", "Errors"), tr("未知", "Unknown")], tools.map(row => {
+              const x = row.results;
+              return [row.name, x.hit, x.source, x.outline, x.partialMatch, x.disabled, x.invalid, x.error, x.unknown];
+            })) + table([tool, "P50 ms", "P95 ms", tr("返回字节", "Bytes")], tools.map(row => [row.name, row.median, row.p95, row.bytes])));
+        }
+        body += note(tr(`共 ${r.turns} 轮，${r.unlinked} 次无法关联。主会话 ${r.scopes.main} 次，子代理 ${r.scopes.subagent} 次，范围未知 ${r.scopes.unknown} 次。另有 ${r.probes} 次状态查询。`,
+          `${r.turns} turns, ${r.unlinked} unlinked calls. Main ${r.scopes.main}, subagent ${r.scopes.subagent}, unknown scope ${r.scopes.unknown}. Plus ${r.probes} status checks.`));
+        if (host.shared != null) body += note(tr(`其中 ${host.shared} 轮也出现在宿主记录中。`, `${host.shared} turns also appear in host records.`));
+        return section(tr("工具实际返回", "Tool results"), body);
+      }
+
+      function adoptionPanel(r) {
+        const a = r.applicable, h = r.hooks;
+        const labels = {
+          definition: tr("定义与结构", "Definition"), reference: tr("引用与调用", "References"),
+          flow: tr("业务流程", "Workflow"), docs: tr("文档", "Docs"), other: tr("其他（排除）", "Other (excluded)")
+        };
+        const tableRows = r.questions.map(q => [labels[q.name], q.eligible, q.guided, q.attempted, q.dispatched, q.status, q.reminded]);
+        return section(tr("适用问题与采用率", "Adoption by question"), grid([
+          [tr("观测采用率", "Observed adoption"), ratio(a.used, a.eligible), count(a.used, a.eligible)],
+          [tr("有效命中轮次", "Turns with hits"), count(a.hit, a.eligible)],
+          [tr("引导轮次", "Guided turns"), number(a.guided)],
+          [tr("提醒轮次", "Reminded turns"), number(a.reminded)]
+        ]) + note(tr("按 Hook 规则识别问题。分母含项目已启用且可关联的全部适用轮次。采用需进入检索或读取回调，仅尝试、派发助手或查询状态不计。各列可重叠。", "Hook rules identify eligible turns with indexing on and both IDs present. Adoption requires a query or read callback. Attempts, dispatches and status alone do not count. Columns can overlap.")) +
+          (r.unlinked || r.missingPrompts ? note(tr("部分事件缺少标识，采用率可能有偏差。", "Missing IDs can skew adoption.")) : "") +
+          table([tr("类型", "Type"), tr("轮次", "Turns"), tr("采用", "Used"), tr("命中", "Hit"), tr("采用率", "Adoption")],
+            r.questions.map(q => [labels[q.name], q.eligible, q.used, q.hit, q.name === "other" ? "—" : ratio(q.used, q.eligible)])) +
+          details(tr("各类问题的引导与尝试轮次", "Guidance and attempts by turn"),
+            table([tr("类型", "Type"), tr("轮次", "Turns"), tr("引导", "Guided"), tr("尝试", "Tried"), tr("派发", "Sent"), tr("状态", "Status"),
+              tr("提醒", "Reminded")], tableRows)) +
+          note(tr(`问题事件 ${h.prompt} 次，缺少标识 ${r.missingPrompts} 次，项目关闭 ${r.disabledPrompts} 次。${r.withoutPrompt} 个查询轮次未关联到已启用的问题。`,
+            `${h.prompt} prompt events, ${r.missingPrompts} missing IDs, ${r.disabledPrompts} disabled. ${r.withoutPrompt} query turns lack an enabled prompt.`)) +
+          details(tr("Hook 事件次数", "Hook events"), grid([
+            [tr("会话引导", "Session guidance"), number(r.sessionGuides)], [tr("问题引导", "Prompt guidance"), number(r.promptGuides)],
+            [tr("子代理引导", "Agent guidance"), number(h.agentGuide)], [tr("查询尝试", "Query attempts"), number(h.attempt)],
+            [tr("状态尝试", "Status attempts"), number(h.statusAttempt)], [tr("专用助手派发", "Explorer dispatch"), number(h.dispatch)],
+            [tr("连续搜索提醒", "Repeat reminders"), number(h.repeat)], [tr("大结果提醒", "Large results"), number(h.large)]
+          ])));
+      }
+
+      function renderUsage() {
+        const report = state.report;
+        $("period").innerHTML = [1, 7, 30].map(days =>
+          usageButton(String(days), tr("近 " + days + " 天", days + "d"), "", 'aria-pressed="' + (days === state.days) + '"')
+        ).join("");
+        $("as-of").textContent = state.fetching ? tr("读取中…", "Loading…") : report ? tr("截至 ", "As of ") + fmtTime(report.now) : "";
+        $("refresh").disabled = state.fetching;
+        if (!report) {
+          $("usage").innerHTML = state.fetching ? "" : note(tr("读取失败，请刷新重试。", "Unable to load. Refresh to retry."));
+          return;
+        }
+        const r = report.local;
+        let html = pluginControl(report);
+        if (r && r.first) html += resultsPanel(r, report.host) + adoptionPanel(r);
+        html += hostPanel(report.host);
+        html += note(tr("— 表示缺少样本或数值未知。宿主与插件分别计量，不合并子会话。仅手动刷新此页。", "— indicates unknown values or missing samples. Sources are measured separately. Child sessions remain separate. Refresh manually."));
+        $("usage").innerHTML = html;
+      }
+
+      async function loadUsage(action) {
+        if (state.fetching) return;
+        state.fetching = true;
+        state.confirmClear = false;
+        if (state.analytics) renderUsage();
+        try {
+          if (action) {
+            const clear = action === "confirm";
+            const res = await callTool(clear ? "clear_usage" : "set_usage_enabled", clear ? {} : { enabled: !state.report.local?.enabled });
+            if (!res.ok) throw new Error();
+            state.report = null;
+            if (clear && state.analytics) setNotice("ok", tr("已清除插件统计。", "Plugin statistics cleared."));
+          }
+          const data = await callTool("usage_report", { days: state.days });
+          if (!data.ok || !data.host) throw new Error();
+          state.report = data;
+        } catch (err) {
+          state.report = null;
+          if (state.analytics) setNotice("error", tr("无法读取或更新统计，请刷新重试。", "Unable to read or update statistics. Refresh to retry."));
+        } finally {
+          state.fetching = false;
+          if (state.analytics) renderUsage();
+        }
+      }
+
+      function usageClick(event) {
+        const key = event.target.dataset.usage;
+        if (!key || state.fetching) return;
+        if (key === "clear" || key === "cancel") {
+          state.confirmClear = key === "clear";
+          renderUsage();
+        } else if (key === "toggle" || key === "confirm") {
+          loadUsage(key);
+        } else if ([1, 7, 30].includes(Number(key))) {
+          state.days = Number(key);
+          state.report = null;
+          loadUsage();
+        }
+      }
+
+      function switchPage(analytics) {
+        if (state.analytics === analytics) return;
+        state.analytics = analytics;
+        clearConfirm();
+        if (pollTimer) clearTimeout(pollTimer);
+        state.confirmClear = false;
+        setNotice("", "");
+        $("refresh").disabled = false;
+        renderChrome();
+        render();
+        if (analytics) loadUsage();
+        else loadProjects();
+      }
+
       function render() {
+        if (state.analytics) { renderUsage(); return; }
         var list = $("list");
         var projects = state.projects;
         renderSummary(projects);
@@ -649,6 +930,7 @@
       var pollTimer = null;
       function schedulePoll() {
         if (pollTimer) clearTimeout(pollTimer);
+        if (state.analytics) return;
         pollTimer = setTimeout(function () {
           pollTimer = null;
           if (document.hidden) { schedulePoll(); return; }
@@ -657,7 +939,7 @@
       }
 
       async function loadProjects() {
-        if (state.loading) return;
+        if (state.analytics || state.loading) return;
         state.loading = true;
         try {
           var data = await callTool("list_projects", {});
@@ -668,7 +950,7 @@
           state.errorShown = null;
           render();
         } catch (error) {
-          if (state.errorShown !== String(error && error.message || error)) {
+          if (!state.analytics && state.errorShown !== String(error && error.message || error)) {
             state.errorShown = String(error && error.message || error);
             setNotice("error", t("loadFailed") + ": " + (error && error.message ? error.message : String(error)));
           }
@@ -780,8 +1062,13 @@
           navigator.language || "zh-CN") ? "zh" : "en";
         renderChrome();
         $("refresh").addEventListener("click", function () {
-          if (!state.loading) loadProjects();
+          if (state.analytics) loadUsage();
+          else loadProjects();
         });
+        $("projects-tab").addEventListener("click", function () { switchPage(false); });
+        $("usage-tab").addEventListener("click", function () { switchPage(true); });
+        $("period").addEventListener("click", usageClick);
+        $("usage").addEventListener("click", usageClick);
         $("list").addEventListener("click", onClick);
         window.addEventListener("zcode:globals", applyHostContext);
         if (window.zcode && typeof window.zcode.onhostcontextchanged === "function") {
