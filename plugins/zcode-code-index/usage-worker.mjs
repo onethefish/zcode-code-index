@@ -42,13 +42,275 @@ import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+
+// src/usage/families.ts
+var id = (value) => typeof value === "string" && !!value.trim();
+var tokens = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+function totals() {
+  return { requests: 0, measured: 0, cached: 0, uncached: 0, output: 0, tokens: 0 };
+}
+function add(t, row) {
+  t.requests++;
+  const { input_tokens: input, cache_read_input_tokens: cache, output_tokens: output, computed_total_tokens: total } = row;
+  if (!tokens(input) || !tokens(cache) || input < cache || !tokens(output) || !tokens(total)) return;
+  t.measured++;
+  t.cached += cache;
+  t.uncached += input - cache;
+  t.output += output;
+  t.tokens += total;
+}
+function group() {
+  return { main: totals(), child: totals(), total: totals(), roots: 0, children: 0, turns: 0, multiTurn: 0, unknownTurns: 0 };
+}
+function familyUsage(db, from, now, indexed) {
+  const parents = /* @__PURE__ */ new Map();
+  for (const row of db.prepare("SELECT id, parent_id FROM session").iterate()) {
+    if (id(row.id)) parents.set(row.id, parents.has(row.id) ? "" : row.parent_id === null ? null : String(row.parent_id));
+  }
+  function root(session) {
+    const visited = /* @__PURE__ */ new Set();
+    while (!visited.has(session)) {
+      visited.add(session);
+      const parent = parents.get(session);
+      if (parent === null) return session;
+      if (!id(parent)) return;
+      session = parent;
+    }
+  }
+  const withIndex = group(), withoutIndex = group();
+  const activeRoots = new Set([...indexed].map(root));
+  const families = /* @__PURE__ */ new Map();
+  const requests = /* @__PURE__ */ new Map();
+  let excluded = 0, duplicates = 0;
+  const rows = db.prepare(`SELECT id, session_id, turn_id, query_source, input_tokens, cache_read_input_tokens,
+      output_tokens, computed_total_tokens FROM model_usage
+    WHERE started_at BETWEEN ? AND ? AND query_source IN ('main_turn','subagent')`).iterate(from, now);
+  for (const row of rows) {
+    if (!id(row.id)) {
+      excluded++;
+      continue;
+    }
+    const previous = requests.get(row.id);
+    if (previous === void 0) requests.set(row.id, row);
+    else {
+      duplicates++;
+      if (previous && Object.keys(row).some((key) => previous[key] !== row[key])) requests.set(row.id, null);
+    }
+  }
+  for (const row of requests.values()) {
+    const session = row?.session_id;
+    const parent = id(session) ? root(session) : void 0;
+    if (!row || !id(session) || !parent || parent === session !== (row.query_source === "main_turn")) {
+      excluded++;
+      continue;
+    }
+    const family = families.get(parent) ?? { mainTurns: /* @__PURE__ */ new Set(), children: /* @__PURE__ */ new Set(), unknown: false };
+    families.set(parent, family);
+    const bucket = activeRoots.has(parent) ? withIndex : withoutIndex;
+    if (session === parent) {
+      if (id(row.turn_id)) family.mainTurns.add(row.turn_id);
+      else family.unknown = true;
+      add(bucket.main, row);
+    } else {
+      family.children.add(session);
+      add(bucket.child, row);
+    }
+    add(bucket.total, row);
+  }
+  for (const [parent, family] of families) {
+    const bucket = activeRoots.has(parent) ? withIndex : withoutIndex;
+    bucket.roots++;
+    bucket.children += family.children.size;
+    bucket.turns += family.mainTurns.size;
+    if (family.mainTurns.size > 1) bucket.multiTurn++;
+    if (!family.mainTurns.size || family.unknown) bucket.unknownTurns++;
+  }
+  return { withIndex, withoutIndex, excluded, duplicates };
+}
+
+// src/usage/navigation.ts
+import { posix, win32 } from "node:path";
+var positive = (n) => typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+function pathKey(value, directory) {
+  if (typeof value !== "string" || !value.trim() || value.includes("\0")) return;
+  const base = typeof directory === "string" ? directory : "";
+  const windows = /^(?:[a-z]:[\\/]|\\\\)/i;
+  if (windows.test(value)) return win32.normalize(value).toLowerCase();
+  if (/^[a-z]:|^\\|^\/\//i.test(value)) return;
+  if (posix.isAbsolute(value)) return posix.normalize(value);
+  if (value.split(/[\\/]/).includes("..")) return;
+  if (windows.test(base)) return win32.join(base, value).toLowerCase();
+  if (posix.isAbsolute(base)) return posix.join(base, value);
+}
+var query = String.raw`
+  WITH calls AS MATERIALIZED (
+    SELECT t.tool_call_id AS call, t.tool_name AS tool, t.turn_id AS turn, t.started_at AS start,
+      t.completed_at AS finish, t.output_bytes AS bytes, s.directory AS dir,
+      p.data ->> '$.state.input.limit' AS lim, p.data ->> '$.state.input.offset' AS off,
+      p.data ->> '$.state.input.file_path' AS requested,
+      p.data ->> '$.state.metadata.readFileState.path' AS actual,
+      p.data ->> '$.state.output' AS result,
+      count(*) OVER (PARTITION BY t.tool_call_id) AS copies
+    FROM part p CROSS JOIN tool_usage t ON t.session_id=p.session_id AND t.tool_call_id=(p.data ->> '$.callID')
+      JOIN session s ON s.id=p.session_id
+    WHERE p.session_id=? AND t.turn_id IN (SELECT value FROM json_each(?))
+      AND t.started_at>=? AND t.completed_at BETWEEN t.started_at AND ?
+      AND t.tool_name IN (?,?,?,?,?) AND t.status='completed' AND t.truncated=0
+      AND length(CAST(p.data AS BLOB))<=1048576 AND json_valid(p.data)
+      AND p.data ->> '$.type'='tool' AND p.data ->> '$.tool'=t.tool_name
+      AND p.data ->> '$.state.status'='completed'
+      AND coalesce(p.data ->> '$.state.metadata.serialization.truncated',0)=0
+  ), numbered AS (
+    SELECT c.call, l.key AS idx, substr(l.value,1,instr(l.value,char(9))-1) AS prefix
+    FROM calls c JOIN json_each('[' || replace(json_quote(replace(rtrim(c.result,char(10)),char(10),char(1))),'\u0001','","') || ']') l
+    WHERE c.tool='Read' AND c.copies=1 AND typeof(c.result)='text'
+      AND instr(c.result,char(1))=0 AND instr(c.result,'\u0001')=0
+  ), ranges AS (
+    SELECT call, min(cast(prefix AS INTEGER)) AS first, max(cast(prefix AS INTEGER)) AS last
+    FROM numbered GROUP BY call
+    HAVING min(cast(prefix AS INTEGER)-idx)=max(cast(prefix AS INTEGER)-idx)
+      AND min(trim(prefix)=printf('%d',cast(prefix AS INTEGER)))=1
+  )
+  SELECT c.call,c.turn,c.tool,c.start,c.finish,c.bytes,c.dir,c.lim,c.off,c.requested,c.actual,r.first,r.last,
+    CASE WHEN c.tool<>'Read' AND json_valid(c.result) THEN json_object(
+      'file',c.result ->> '$.file','outline',json_array_length(c.result,'$.outline'),
+      'ambiguous',c.result ->> '$.error'='Ambiguous declaration.',
+      'source',length(trim(c.result ->> '$.source'))>0,
+      'startLine',c.result ->> '$.startLine','endLine',c.result ->> '$.endLine',
+      'locations',(SELECT json_group_array(json_object(
+        'name',j.value ->> '$.name','kind',j.value ->> '$.kind','file',j.value ->> '$.file',
+        'line',j.value ->> '$.line','endLine',j.value ->> '$.endLine','column',j.value ->> '$.column',
+        'body',json_type(j.value,'$.hasBody')='true'))
+        FROM json_each(CASE WHEN json_type(c.result,'$.candidates')='array' THEN c.result -> '$.candidates'
+          ELSE json_array(c.result -> '$.symbol') END) j WHERE j.type='object' AND j.key<8)
+    ) END AS info
+  FROM calls c LEFT JOIN ranges r ON c.call=r.call WHERE c.copies=1 ORDER BY c.start,c.finish
+`;
+function volume() {
+  return { calls: 0, measured: 0, bytes: null };
+}
+function countRead(target, bytes) {
+  target.calls++;
+  if (typeof bytes === "number" && bytes >= 0) {
+    target.measured++;
+    target.bytes = (target.bytes ?? 0) + bytes;
+  }
+}
+function navigationUsage(db, from, now, sessions, salt, observations) {
+  const stats = {
+    ambiguous: 0,
+    candidates: 0,
+    retried: 0,
+    withBody: 0,
+    covered: 0,
+    overlapping: 0,
+    outlines: 0,
+    sameFile: 0,
+    limited: 0,
+    verifiedReads: 0,
+    unreadable: 0,
+    afterOutline: volume(),
+    coveringReads: volume()
+  };
+  const statement = db.prepare(query);
+  const names = PREFIXES.flatMap((p) => [p + "read_symbol", p + "get_file_structure"]);
+  for (const [session, turns] of sessions) {
+    const byTurn = /* @__PURE__ */ new Map();
+    for (const row of statement.iterate(session, JSON.stringify(turns), from, now, "Read", ...names)) {
+      const turn = String(row.turn);
+      const rows = byTurn.get(turn) ?? [];
+      rows.push(row);
+      byTurn.set(turn, rows);
+    }
+    for (const [turn, rows] of byTurn) {
+      const events = observations.get(turnKey(salt, session, turn)).slice();
+      const ambiguities = [];
+      const outlines = [];
+      for (const row of rows) {
+        const start = Number(row.start), finish = Number(row.finish);
+        if (row.tool === "Read") {
+          const path = pathKey(row.actual ?? row.requested, row.dir);
+          const { first, last, off, lim } = row;
+          if (!path || row.requested != null && pathKey(row.requested, row.dir) !== path || !positive(first) || !positive(last) || last < first || off != null && off !== first || lim != null && (!positive(lim) || last - first + 1 > lim)) {
+            stats.unreadable++;
+            continue;
+          }
+          stats.verifiedReads++;
+          let follows = false, covers = false;
+          for (const outline of outlines) {
+            if (start <= outline.finish || outline.path !== path) continue;
+            follows = true;
+            if (outline.read) continue;
+            outline.read = true;
+            stats.sameFile++;
+            if (positive(lim)) stats.limited++;
+          }
+          if (follows) countRead(stats.afterOutline, row.bytes);
+          for (const a of ambiguities) {
+            if (start <= a.finish) continue;
+            for (const target of a.targets) {
+              if (!target.body || target.file !== path || first > target.endLine || last < target.line) continue;
+              if (!a.overlap) stats.overlapping++;
+              a.overlap = true;
+              if (first > target.line || last < target.endLine) continue;
+              covers = true;
+              if (!a.covered) stats.covered++;
+              a.covered = true;
+            }
+          }
+          if (covers) countRead(stats.coveringReads, row.bytes);
+          continue;
+        }
+        if (typeof row.info !== "string") continue;
+        const info = JSON.parse(row.info);
+        const structure = HOST_TOOLS.get(String(row.tool)) === "get_file_structure";
+        const outcome = structure ? "hit" : info.ambiguous ? "ambiguous" : info.source ? "source" : null;
+        const matches = events.filter((e) => e.outcome === outcome && e.at >= start && e.at <= finish);
+        if (!matches.length || matches.some((e) => e.scope !== matches[0].scope)) continue;
+        const { scope } = matches[0];
+        events.splice(events.indexOf(matches[0]), 1);
+        if (structure) {
+          const path = pathKey(info.file, row.dir);
+          if (!path || !positive(info.outline)) continue;
+          outlines.push({ path, finish, read: false });
+          stats.outlines++;
+          continue;
+        }
+        const targets = info.locations.flatMap((item) => {
+          const file = pathKey(item.file, row.dir);
+          return file && positive(item.line) && positive(item.endLine) && item.endLine >= item.line && positive(item.column) && typeof item.name === "string" && typeof item.kind === "string" ? [{ ...item, file }] : [];
+        });
+        if (info.ambiguous) {
+          stats.ambiguous++;
+          if (!targets.length) continue;
+          stats.candidates++;
+          if (targets.some((t) => t.body)) stats.withBody++;
+          ambiguities.push({ finish, scope, targets, retried: false, covered: false, overlap: false });
+        } else if (info.source && targets.length === 1) {
+          const s = targets[0];
+          if (s.line !== info.startLine || !positive(info.endLine) || info.endLine < s.line || info.endLine > s.endLine) continue;
+          for (const a of ambiguities) {
+            if (a.retried || scope !== a.scope || start <= a.finish) continue;
+            if (a.targets.some((t) => t.file === s.file && t.line === s.line && t.column === s.column && t.endLine === s.endLine && t.name === s.name && t.kind === s.kind)) {
+              a.retried = true;
+              stats.retried++;
+            }
+          }
+        }
+      }
+    }
+  }
+  return stats;
+}
+
+// src/usage/host.ts
 function failure(error) {
   const code = error.errcode;
   if (code === 5 || code === 6) return "busy";
   if (code === 1 || code === 17) return "schema";
   return "unavailable";
 }
-function volume() {
+function volume2() {
   return { calls: 0, measured: 0, bytes: null };
 }
 function addCall(target, bytes) {
@@ -59,7 +321,7 @@ function addCall(target, bytes) {
   }
 }
 function counters() {
-  return { ...volume(), completed: 0, errors: 0, cancelled: 0, other: 0, durations: [] };
+  return { ...volume2(), completed: 0, errors: 0, cancelled: 0, other: 0, durations: [] };
 }
 function summarize({ durations, ...counts2 }) {
   return { ...counts2, ...latency(durations) };
@@ -79,7 +341,7 @@ function hostUsage(from, now, path = sessionDbPath(), local) {
   try {
     if (!statSync(path, { throwIfNoEntry: false })) return { error: "missing" };
     db = new DatabaseSync(path, { readOnly: true, timeout: 200 });
-    db.exec("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; BEGIN");
+    db.exec("PRAGMA temp_store=MEMORY; PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; BEGIN");
     const report = aggregate(db, from, now, local);
     db.exec("COMMIT");
     return report;
@@ -128,10 +390,19 @@ function aggregate(db, from, now, local) {
     if (!session || typeof row.turn_id !== "string" || !row.turn_id.trim()) unlinked++;
   }
   let turns = 0, eligible = 0, shared = 0;
+  const observed = /* @__PURE__ */ new Map();
   for (const { session_id, turn_id, returned } of db.prepare(selected + " SELECT * FROM selected").iterate(...args)) {
     turns++;
     if (typeof returned === "number" && returned <= now) eligible++;
-    if (local && local.turns.has(turnKey(local.salt, session_id, turn_id))) shared++;
+    const key = local && turnKey(local.salt, session_id, turn_id);
+    if (key && local?.turns.has(key)) {
+      shared++;
+      if (local.observations?.has(key)) {
+        const ids = observed.get(String(session_id)) ?? [];
+        ids.push(String(turn_id));
+        observed.set(String(session_id), ids);
+      }
+    }
   }
   const one = (sql) => {
     try {
@@ -165,7 +436,18 @@ function aggregate(db, from, now, local) {
     )
     SELECT name, count(*) AS turns, sum(calls) AS calls, sum(measured) AS measured, sum(bytes) AS bytes
     FROM per_turn GROUP BY name`).all(...args, ...groups.flat(), now);
-  const later = Object.keys(followUps).map((name) => follow.find((r) => r.name === name) ?? { name, turns: 0, ...volume() });
+  const later = Object.keys(followUps).map((name) => follow.find((r) => r.name === name) ?? { name, turns: 0, ...volume2() });
+  let families = null, navigation = null;
+  try {
+    families = familyUsage(db, from, now, sessions);
+  } catch {
+  }
+  if (observed.size && local?.observations) {
+    try {
+      navigation = navigationUsage(db, from, now, observed, local.salt, local.observations);
+    } catch {
+    }
+  }
   return {
     error: null,
     ...summarize(all),
@@ -179,7 +461,9 @@ function aggregate(db, from, now, local) {
     tools: [...tools].map(([name, counts2]) => ({ name, ...summarize(counts2) })),
     usage,
     models,
-    later
+    later,
+    families,
+    navigation
   };
 }
 
@@ -206,7 +490,7 @@ var QUESTIONS = ["definition", "reference", "flow", "docs", "other"];
 var HOOKS = ["session", "prompt", "attempt", "statusAttempt", "dispatch", "agentGuide", "repeat", "large"];
 var usagePath = (dir2) => join2(dir2, "usage.sqlite");
 function settings(db) {
-  const row = db.prepare("SELECT enabled, salt, generation FROM usage_settings WHERE id=1").get();
+  const row = db.prepare("SELECT * FROM usage_settings WHERE id=1").get();
   if (!row || typeof row.salt !== "string" || typeof row.generation !== "string") throw new Error("usage settings unavailable");
   return row;
 }
@@ -260,8 +544,8 @@ function turnState() {
     member: false
   };
 }
-function localUsage(db, enabled, from, now, linked) {
-  const totals = metrics();
+function localUsage(db, enabled, from, now, linked, observations, since) {
+  const totals2 = metrics();
   const tools = new Map(TOOLS.map((name) => [name, metrics()]));
   const turns = /* @__PURE__ */ new Map();
   const hooks = counts(HOOKS);
@@ -303,9 +587,9 @@ function localUsage(db, enabled, from, now, linked) {
     if (!tool) continue;
     const scope = row.scope === "main" || row.scope === "subagent" ? row.scope : "unknown";
     scopes[scope]++;
-    const outcome = Object.hasOwn(totals.results, String(row.outcome)) ? row.outcome : "unknown";
+    const outcome = Object.hasOwn(totals2.results, String(row.outcome)) ? row.outcome : "unknown";
     const hit = outcome === "hit" || outcome === "source" || outcome === "outline";
-    for (const stats of [totals, tool]) {
+    for (const stats of [totals2, tool]) {
       stats.calls++;
       stats.hits += Number(hit);
       stats.results[outcome]++;
@@ -320,6 +604,11 @@ function localUsage(db, enabled, from, now, linked) {
       continue;
     }
     linked.add(key);
+    if (enabled && Number(row.at) >= since && (name === "read_symbol" && (outcome === "ambiguous" || outcome === "source") || name === "get_file_structure" && outcome === "hit")) {
+      const events = observations.get(key) ?? [];
+      events.push({ at: Number(row.at), outcome, scope });
+      observations.set(key, events);
+    }
     turn.used = true;
     turn.hit ||= hit;
     turn.ambiguous ||= outcome === "ambiguous" && !!row.trackable;
@@ -344,22 +633,22 @@ function localUsage(db, enabled, from, now, linked) {
       continue;
     }
     const category = questions.get(turn.question);
-    for (const group of turn.question === "other" ? [category] : [category, applicable]) {
-      group.eligible++;
-      group.guided += Number(turn.guided);
-      group.attempted += Number(turn.attempted);
-      group.dispatched += Number(turn.dispatched);
-      group.status += Number(turn.status);
-      group.reminded += Number(turn.reminded);
-      group.used += Number(turn.used);
-      group.hit += Number(turn.hit);
+    for (const group2 of turn.question === "other" ? [category] : [category, applicable]) {
+      group2.eligible++;
+      group2.guided += Number(turn.guided);
+      group2.attempted += Number(turn.attempted);
+      group2.dispatched += Number(turn.dispatched);
+      group2.status += Number(turn.status);
+      group2.reminded += Number(turn.reminded);
+      group2.used += Number(turn.used);
+      group2.hit += Number(turn.hit);
     }
   }
   return {
     enabled,
     from,
     first,
-    ...summarize2(totals),
+    ...summarize2(totals2),
     probes,
     scopes,
     unlinked,
@@ -371,7 +660,7 @@ function localUsage(db, enabled, from, now, linked) {
     outlines,
     members,
     applicable,
-    questions: [...questions].map(([name, group]) => ({ name, ...group })),
+    questions: [...questions].map(([name, group2]) => ({ name, ...group2 })),
     hooks,
     missingPrompts,
     disabledPrompts,
@@ -385,15 +674,16 @@ function usageReport(dir2, days2, now = Date.now(), path = sessionDbPath()) {
   let localError = false;
   let salt;
   const turns = /* @__PURE__ */ new Set();
+  const observations = /* @__PURE__ */ new Map();
   try {
     local = readUsage(dir2, (db, config) => {
       salt = config.salt;
-      return localUsage(db, config.enabled === 1, Math.max(from, now - RETENTION), now, turns);
+      return localUsage(db, config.enabled === 1, Math.max(from, now - RETENTION), now, turns, observations, config.since ?? from);
     });
   } catch {
     localError = true;
   }
-  const host = hostUsage(from, now, path, local && salt ? { salt, turns } : void 0);
+  const host = hostUsage(from, now, path, local && salt ? { salt, turns, observations } : void 0);
   return { days: days2, now, host, local: local ?? null, localError };
 }
 

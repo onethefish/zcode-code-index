@@ -60,6 +60,16 @@ describe("bounded declaration navigation", () => {
     await writeFile(join(root, "dense.ts"), `class Dense { one() { return '${"x".repeat(9000)}'; } two() {} }`);
     await writeFile(join(root, "states.ts"), `enum State {\n${"  // gap\n".repeat(121)}  Active, Closed\n}`);
     await writeFile(join(root, "flow.ts"), functions);
+    await writeFile(join(root, "Port.java"), [
+      "interface Port { void submit(); default void many() {} }",
+      "abstract class Base { abstract void submit(); }",
+      "class OnlyBody implements Port {",
+      "  @Override public void submit() { first(); }",
+      "  public void many() {}",
+      "}",
+    ].join("\n"));
+    await writeFile(join(root, "api.ts"), "interface A { store(): void } class B { store() {} }");
+    await writeFile(join(root, "mixed.ts"), "interface A { mixed(): void } class T { mixed() {} } const mixed = () => 1;");
     const pipeline = await IndexPipeline.open({
       root, rescanIntervalMs: 60_000, storePath: join(data, "index.sqlite"), lockPath: join(data, "index.lock"),
     });
@@ -133,6 +143,31 @@ describe("bounded declaration navigation", () => {
     const tight = await readSymbol(ctx, { file, line: 1, maxChars: 512 }) as { candidates: Item[] };
     expect(tight.candidates.length).toBeGreaterThan(0);
     expect(JSON.stringify(tight).length).toBeLessThanOrEqual(512);
+  });
+
+  it("keeps ambiguity, labeling bodies and providing a verified retry only when the evidence is unique", async () => {
+    const result = await readSymbol(ctx, { name: "submit" }) as { retry: Item };
+    expect(result).toMatchObject({
+      error: "Ambiguous declaration.", total: 3,
+      retry: { name: "submit", file: "Port.java", kind: "method", line: 4, column: 3 },
+      candidates: [{ container: "OnlyBody", hasBody: true }, { hasBody: false }, { hasBody: false }],
+    });
+    expect(result).not.toHaveProperty("source");
+    expect(await readSymbol(ctx, result.retry)).toMatchObject({ source: "@Override public void submit() { first(); }" });
+    expect(await readSymbol(ctx, { name: "submit", container: "Port" })).toMatchObject({ source: "void submit();" });
+    expect(await readSymbol(ctx, { name: "store" })).toMatchObject({
+      retry: { file: "api.ts" }, candidates: [{ hasBody: true }, { hasBody: false }],
+    });
+    for (const name of ["many", "mixed"]) {
+      const answer = await readSymbol(ctx, { name }) as { retry?: Item };
+      expect(answer).toMatchObject({ error: "Ambiguous declaration." });
+      expect(answer.retry).toBeUndefined();
+      expect(answer).not.toHaveProperty("source");
+    }
+    const small = await readSymbol(ctx, { name: "submit", maxChars: 512 });
+    expect(JSON.stringify(small).length).toBeLessThanOrEqual(512);
+    expect(small).toMatchObject({ truncated: true, candidates: [{ hasBody: true, line: 4 }] });
+    expect(small).not.toHaveProperty("retry");
   });
 
   it("round trips overload candidates, isolating same-line call sites by column", async () => {

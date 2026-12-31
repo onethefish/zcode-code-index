@@ -50,8 +50,10 @@ function declarations(store: IndexStore, locator: SymbolLocator) {
   return matches.filter((s) => inner.some((i) => i.id === s.id) || (s.line === line && (column === undefined || column === s.column)));
 }
 
+type ReadIndex = { state: string; partial: boolean; stale: boolean };
+
 /** Suggestions never feed back into selection. Keep the requested file, even on a name conflict. */
-function suggestions(store: IndexStore, locator: SymbolLocator, matches: SymbolRow[], index: object, maxChars: number) {
+function suggestions(store: IndexStore, locator: SymbolLocator, matches: SymbolRow[], index: ReadIndex, maxChars: number) {
   const wanted = locator.name?.toLowerCase();
   let nearby = matches;
   if (!matches.length) {
@@ -65,19 +67,32 @@ function suggestions(store: IndexStore, locator: SymbolLocator, matches: SymbolR
     nearby.sort((a, b) => penalty(a) - penalty(b) || distance(a) - distance(b) ||
       (locator.column ? Math.abs(a.column - locator.column) - Math.abs(b.column - locator.column) : 0));
   }
-  const candidates = nearby.slice(0, 8).map((s) => ({ ...position(s), signature: s.signature }));
+  // Count all matches before applying either output limit. A body is syntax evidence only,
+  // never proof that the receiver at a particular call site dispatches to this method.
+  const bodies = matches.filter(s => s.hasBody);
+  const body = bodies.length === 1 && index.state === "ready" && !index.partial && !index.stale &&
+    matches.every(s => s.hasBody !== undefined && s.name === bodies[0].name && s.kind === bodies[0].kind)
+    ? bodies[0] : undefined;
+  if (body) nearby = [body, ...matches.filter(s => s !== body)];
+  const candidates = nearby.slice(0, 8).map((s) => ({ ...position(s), signature: s.signature, hasBody: s.hasBody }));
+  const retry = body && { file: body.file, line: body.line, column: body.column, name: body.name, kind: body.kind };
   const result = {
-    index, candidates, total: matches.length, truncated: candidates.length < nearby.length,
+    index, candidates, ...(retry && { retry }), total: matches.length, truncated: candidates.length < nearby.length,
     error: matches.length ? "Ambiguous declaration." : "No matching declaration. Check name and position.",
-    hint: nearby.length ? "Check signature. Retry read_symbol with file, line, column, name and kind."
+    hint: body ? "One indexed body. Check receiver and signature, then pass retry to read_symbol for its source."
+      : bodies.length > 1 ? "Multiple bodies. Check receiver and signature. Retry read_symbol with file, line, column, name and kind."
+      : nearby.length ? "Check signature. Retry read_symbol with file, line, column, name and kind."
       : locator.file ? "Check the exact path with search_file and index_status." : "Try search_symbol with a shorter name.",
   };
   while (candidates.length && size(result) > maxChars) {
     if (candidates.length === 1) {
-      const { file, line, column, name, kind } = candidates[0]!;
-      const compact = { ...result, candidates: [{ file, line, column, name, kind }], truncated: true,
-        hint: "Retry read_symbol with the chosen candidate, or raise maxChars for signatures." };
+      const { file, line, column, name, kind, endLine, hasBody } = candidates[0]!;
+      delete result.retry;
+      const compact = { ...result, candidates: [{ file, line, column, name, kind, endLine, hasBody }], truncated: true,
+        hint: "Check receiver. Retry with file, line, column, name and kind or raise maxChars." };
       if (size(compact) <= maxChars) return compact;
+      const minimal = { ...compact, candidates: [{ file, line, column, name, kind }], hint: "Raise maxChars for signatures." };
+      if (size(minimal) <= maxChars) return minimal;
       result.hint = "Raise maxChars for candidates.";
     }
     candidates.pop();
@@ -124,7 +139,7 @@ function directCalls(store: IndexStore, symbol: SymbolRow, budget: number) {
 }
 
 export async function readDeclaration(
-  pipeline: IndexPipeline, index: object, locator: SymbolLocator, maxLines: number, maxChars: number, includeCalls = false,
+  pipeline: IndexPipeline, index: ReadIndex, locator: SymbolLocator, maxLines: number, maxChars: number, includeCalls = false,
 ) {
   const find = () => declarations(pipeline.store, locator);
   const matches = find();

@@ -33915,7 +33915,7 @@ var FollowThrough = class {
 var RETENTION = 7 * DAY;
 var usagePath = (dir) => join3(dir, "usage.sqlite");
 function settings(db) {
-  const row = db.prepare("SELECT enabled, salt, generation FROM usage_settings WHERE id=1").get();
+  const row = db.prepare("SELECT * FROM usage_settings WHERE id=1").get();
   if (!row || typeof row.salt !== "string" || typeof row.generation !== "string") throw new Error("usage settings unavailable");
   return row;
 }
@@ -34378,7 +34378,7 @@ ${resolved.roots.join("\n")}`;
 var SYMBOL_PROMPT_TRIGGERS = /(定义|在哪(声明|定义|实现|用到)|谁(调用|使用|引用|实现|继承)|调用(链|关系|者|树|图|栈)|被谁调用|引用|实现类|子类|父类|继承|符号|跳转|大纲|函数结构|类结构|依赖关系|\b(definition|defined|declare[ds]?|where is|who calls?|callers?|callee|call[- ]?(chain|graph|hierarch|tree|stack)|references?|usages?|us(es|ed by)|implements|extends|subclass|inherit|symbol|outline|go to)\b)/i;
 var DOC_PROMPT_TRIGGERS = /(文档|需求|prd|readme|规范|设计稿|设计文档|说明文档|方案文档|需求文档|研发文档|接口文档|wiki|\b(docs?|documentation|requirements?|specs?|design[- ]docs?|readme)\b)/i;
 var FLOW_PROMPT_TRIGGERS = /(?:执行|处理|业务|调用|审核|审批|运行)(?:的)?(?:流程|链路)|(?:梳理|分析|追踪|解释|看看|了解)[^。！？\n]{1,60}(?:链路|流程)|[\p{L}\d]{2}(?:如何|怎么|怎样)(?:执行|处理|流转|运行)(?:的|起来|[?？。！]|$)|\b(?:execution flow|trace the flow|call path)\b/iu;
-var TOOL_POINTER = "Reuse evidence. Try search_symbol, search_file, search_text or search_docs before shell searches. Use read_symbol with includeCalls for a method and its callees. If delegating, pass concrete paths and line ranges and one gap. code-index-explorer is optional. Explore child sessions cannot call code-index tools.";
+var TOOL_POINTER = "Reuse evidence. Try search_symbol, search_file, search_text or search_docs before shell searches. Use read_symbol with includeCalls for a method and its callees. If delegating, pass concrete paths and line ranges and one gap. Avoid repeating the child's investigation. code-index-explorer is optional. Explore child sessions cannot call code-index tools.";
 var INDEX_EXPLORER_AGENT_NAME = "code-index-explorer";
 var INDEX_EXPLORER_AGENT_CANONICAL_NAME = "zcode-code-index:code-index-explorer";
 var INDEX_TOOL_NAMES = /* @__PURE__ */ new Set([...TOOLS, "index_status"]);
@@ -34394,12 +34394,12 @@ var MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 var SUBAGENT_GUIDANCE_MARKER = "[code-index subagent guidance]";
 var SUBAGENT_INDEX_GUIDANCE = [
   SUBAGENT_GUIDANCE_MARKER,
-  "For code lookup, reuse evidence. Try search_symbol, search_file, search_text, search_docs or read_symbol with includeCalls if available. Skip disabled tools. Stop when answered. Default to a brief conclusion, file:line and material gaps."
+  "Reuse supplied evidence. Fill the assigned gap with search_symbol, search_file, search_text or search_docs if available. Map unfamiliar files with get_file_structure, verify via read_symbol with includeCalls or a bounded Read. Skip disabled tools. Stop when answered. Return a brief conclusion, file:line and material gaps."
 ].join(" ");
 var EXPLORE_GUIDANCE_MARKER = "[code-index explore guidance]";
 var EXPLORE_GUIDANCE = [
   EXPLORE_GUIDANCE_MARKER,
-  "Reuse supplied evidence. Read only the line ranges needed for the main path. Avoid repeated searches and consecutive slices. Stop when answered. Default to a brief conclusion, file:line and material gaps."
+  "Reuse supplied evidence. Read only the line ranges needed for the assigned gap (offset/limit). Avoid repeating the parent's investigation or reading in consecutive slices. Stop when answered. Return a brief conclusion, file:line and material gaps."
 ].join(" ");
 async function runHook(kind, streams, env = process.env) {
   try {
@@ -34527,12 +34527,12 @@ function promptContext(project, dataDir, symbols, docs, flow) {
   const hint = indexHint(project, dataDir);
   if (hint) parts2.push(hint);
   if (flow) {
-    parts2.push("Reuse evidence. Find entry via search_symbol or search_text. For edges alone use analyze_calls (depth 1, maxNodes 12). For source + callees use read_symbol with includeCalls. Stop once the main path answers the question. Cite file:line.");
+    parts2.push("Reuse evidence. Find entry via search_symbol/search_text. Outline via get_file_structure. Trace via analyze_calls depth 1. Verify via read_symbol + includeCalls or Read offset/limit. Stop once the main path is clear. Cite file:line.");
   } else if (symbols) {
     parts2.push("Try search_symbol for definitions, find_references for usages, shallow analyze_calls for calls or read_symbol with includeCalls for source + callees. Stop when answered.");
   }
   if (docs) parts2.push("Use search_docs for sections and lines.");
-  parts2.push("If delegating, share evidence and one gap.");
+  parts2.push("If delegating, share evidence and a distinct gap.");
   return parts2.join(" ");
 }
 function isAgentTool(toolName) {
@@ -39174,6 +39174,7 @@ var GoExtractor = class {
       this.sink.open({
         name: name2,
         kind: "function",
+        hasBody: node2.hasError ? void 0 : !!body2,
         range: rangeOf(node2),
         signature: this.signatureBeforeBody(node2),
         doc: docCommentAbove(node2, this.source),
@@ -39199,6 +39200,7 @@ var GoExtractor = class {
         {
           name: name2,
           kind: "method",
+          hasBody: node2.hasError ? void 0 : !!body2,
           range: rangeOf(node2),
           signature: this.signatureBeforeBody(node2),
           doc: docCommentAbove(node2, this.source),
@@ -39768,6 +39770,7 @@ var JavaExtractor = class {
       this.sink.open({
         name: name2,
         kind: "method",
+        hasBody: node2.hasError ? void 0 : !!body2,
         range: rangeOf(node2),
         signature: this.signatureBeforeBody(node2),
         doc: this.doc(node2),
@@ -40458,6 +40461,7 @@ var KotlinExtractor = class {
       this.sink.open({
         name: name2,
         kind: "function",
+        hasBody: node2.hasError ? void 0 : !!body2,
         range: rangeOf(node2),
         signature: this.signatureBeforeBody(node2, body2),
         doc: this.doc(node2),
@@ -41571,6 +41575,7 @@ var TsExtractor = class {
       this.sink.add({
         name: name2,
         kind: "function",
+        hasBody: node2.hasError ? void 0 : !!node2.childForFieldName("body"),
         range: rangeOf(node2),
         signature: this.signatureBeforeBody(node2),
         doc: this.doc(node2),
@@ -41587,6 +41592,7 @@ var TsExtractor = class {
       this.sink.add({
         name: name2,
         kind: name2 === "constructor" ? "constructor" : isAccessor ? "property" : "method",
+        hasBody: node2.hasError || isAccessor ? void 0 : !!node2.childForFieldName("body"),
         range: rangeOf(node2),
         signature: this.signatureBeforeBody(node2),
         doc: this.doc(node2),
@@ -43167,7 +43173,7 @@ function indexableLangFor(filePath) {
 
 // src/index/store.ts
 import { DatabaseSync as DatabaseSync4 } from "node:sqlite";
-var INDEX_VERSION = "3";
+var INDEX_VERSION = "4";
 var SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
@@ -43199,7 +43205,8 @@ CREATE TABLE IF NOT EXISTS symbols (
   end_col INTEGER NOT NULL,
   signature TEXT NOT NULL,
   doc TEXT,
-  modifiers TEXT NOT NULL
+  modifiers TEXT NOT NULL,
+  has_body INTEGER
 );
 CREATE INDEX IF NOT EXISTS symbols_name ON symbols(name_lower, name);
 CREATE INDEX IF NOT EXISTS symbols_qualified ON symbols(qualified_name);
@@ -43270,6 +43277,12 @@ var IndexStore = class {
     this.db.exec("PRAGMA temp_store = MEMORY");
     this.db.exec("PRAGMA cache_size = -65536");
     this.db.exec(SCHEMA);
+    const needsBodyColumn = () => !this.db.prepare("PRAGMA table_info(symbols)").all().some((row) => row.name === "has_body");
+    if (needsBodyColumn()) {
+      this.transaction(() => {
+        if (needsBodyColumn()) this.db.exec("ALTER TABLE symbols ADD COLUMN has_body INTEGER");
+      });
+    }
   }
   close() {
     this.checkpoint();
@@ -43422,8 +43435,8 @@ var IndexStore = class {
     deleteImports.run(fileId);
     deleteSections.run(fileId);
     const insertSymbol = this.db.prepare(
-      `INSERT INTO symbols(file_id, name, name_lower, kind, container, qualified_name, line, col, end_line, end_col, signature, doc, modifiers)
-       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO symbols(file_id, name, name_lower, kind, container, qualified_name, line, col, end_line, end_col, signature, doc, modifiers, has_body)
+       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     const insertType = this.db.prepare("INSERT OR REPLACE INTO java_types(file_id, line, col, declared_type) VALUES(?, ?, ?, ?)");
     for (const symbol2 of data.symbols) {
@@ -43440,7 +43453,8 @@ var IndexStore = class {
         symbol2.range.end.column,
         symbol2.signature,
         symbol2.doc ?? null,
-        symbol2.modifiers.join(",")
+        symbol2.modifiers.join(","),
+        symbol2.hasBody === void 0 ? null : Number(symbol2.hasBody)
       );
       if (symbol2.declaredType) insertType.run(fileId, symbol2.range.start.line, symbol2.range.start.column, symbol2.declaredType);
     }
@@ -43652,6 +43666,7 @@ var IndexStore = class {
       endLine: Number(row.end_line),
       endColumn: Number(row.end_col),
       signature: String(row.signature),
+      hasBody: row.has_body == null ? void 0 : row.has_body === 1,
       doc: row.doc ?? null,
       modifiers: String(row.modifiers).split(",").filter(Boolean)
     }));
@@ -43686,7 +43701,7 @@ var IndexStore = class {
     }));
   }
 };
-var SYMBOL_SELECT = `SELECT s.id, s.file_id, f.path AS file, s.name, s.kind, s.container, s.qualified_name, s.line, s.col, s.end_line, s.end_col, s.signature, s.doc, s.modifiers
+var SYMBOL_SELECT = `SELECT s.id, s.file_id, f.path AS file, s.name, s.kind, s.container, s.qualified_name, s.line, s.col, s.end_line, s.end_col, s.signature, s.doc, s.modifiers, s.has_body
                        FROM symbols s JOIN files f ON f.id = s.file_id`;
 var REF_SELECT = `SELECT r.file_id, f.path AS file, r.name, r.kind, r.line, r.col, r.end_line, r.end_col, r.receiver, r.container
                     FROM refs r JOIN files f ON f.id = r.file_id`;
@@ -45591,25 +45606,33 @@ function suggestions(store, locator, matches2, index, maxChars) {
     const distance = (s) => locator.line ? Math.abs(s.line - locator.line) : 0;
     nearby.sort((a, b) => penalty(a) - penalty(b) || distance(a) - distance(b) || (locator.column ? Math.abs(a.column - locator.column) - Math.abs(b.column - locator.column) : 0));
   }
-  const candidates = nearby.slice(0, 8).map((s) => ({ ...position(s), signature: s.signature }));
+  const bodies = matches2.filter((s) => s.hasBody);
+  const body2 = bodies.length === 1 && index.state === "ready" && !index.partial && !index.stale && matches2.every((s) => s.hasBody !== void 0 && s.name === bodies[0].name && s.kind === bodies[0].kind) ? bodies[0] : void 0;
+  if (body2) nearby = [body2, ...matches2.filter((s) => s !== body2)];
+  const candidates = nearby.slice(0, 8).map((s) => ({ ...position(s), signature: s.signature, hasBody: s.hasBody }));
+  const retry = body2 && { file: body2.file, line: body2.line, column: body2.column, name: body2.name, kind: body2.kind };
   const result = {
     index,
     candidates,
+    ...retry && { retry },
     total: matches2.length,
     truncated: candidates.length < nearby.length,
     error: matches2.length ? "Ambiguous declaration." : "No matching declaration. Check name and position.",
-    hint: nearby.length ? "Check signature. Retry read_symbol with file, line, column, name and kind." : locator.file ? "Check the exact path with search_file and index_status." : "Try search_symbol with a shorter name."
+    hint: body2 ? "One indexed body. Check receiver and signature, then pass retry to read_symbol for its source." : bodies.length > 1 ? "Multiple bodies. Check receiver and signature. Retry read_symbol with file, line, column, name and kind." : nearby.length ? "Check signature. Retry read_symbol with file, line, column, name and kind." : locator.file ? "Check the exact path with search_file and index_status." : "Try search_symbol with a shorter name."
   };
   while (candidates.length && size(result) > maxChars) {
     if (candidates.length === 1) {
-      const { file: file2, line, column, name: name2, kind } = candidates[0];
+      const { file: file2, line, column, name: name2, kind, endLine, hasBody } = candidates[0];
+      delete result.retry;
       const compact = {
         ...result,
-        candidates: [{ file: file2, line, column, name: name2, kind }],
+        candidates: [{ file: file2, line, column, name: name2, kind, endLine, hasBody }],
         truncated: true,
-        hint: "Retry read_symbol with the chosen candidate, or raise maxChars for signatures."
+        hint: "Check receiver. Retry with file, line, column, name and kind or raise maxChars."
       };
       if (size(compact) <= maxChars) return compact;
+      const minimal = { ...compact, candidates: [{ file: file2, line, column, name: name2, kind }], hint: "Raise maxChars for signatures." };
+      if (size(minimal) <= maxChars) return minimal;
       result.hint = "Raise maxChars for candidates.";
     }
     candidates.pop();
@@ -46356,7 +46379,7 @@ function clamp(value, min, max) {
 }
 
 // src/mcp/main.ts
-var VERSION = true ? "0.9.0" : "0.1.0-dev";
+var VERSION = true ? "0.10.0" : "0.1.0-dev";
 async function main() {
   const args2 = process.argv.slice(2);
   if (args2[0] === "hook") {
@@ -46429,7 +46452,7 @@ async function serve() {
     "read_symbol",
     {
       title: "Read Symbol Source",
-      description: "Read one verified declaration by name + optional container or file + 1-based line. Misses and ambiguity suggest candidates. Large types that cannot fit return an outline; retry a method by file + line + column. Check truncated and startLine/endLine.",
+      description: "Read one verified declaration by name + container or file + 1-based line. On ambiguity check hasBody, receiver and signature, then pass retry if suitable. From outlines pick file + line + column. Check truncated and startLine/endLine.",
       annotations: readOnly,
       inputSchema: {
         ...locator,
@@ -46492,7 +46515,7 @@ async function serve() {
     "get_file_structure",
     {
       title: "File Outline",
-      description: "Nested file outline. Prefer minimal for navigation, then read_symbol for a key method. Documents always return heading outlines.",
+      description: "Map an unfamiliar file with detail=minimal before tracing a workflow. Verify methods via read_symbol or nearby lines with Read offset/limit. Documents return headings.",
       inputSchema: {
         file: external_exports.string().min(1).describe("Path of the file."),
         detail: external_exports.enum(["full", "minimal"]).optional().describe("Default full includes signature and doc. Minimal keeps names, kinds and line ranges."),

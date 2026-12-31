@@ -30,6 +30,7 @@ tools:
 
 ## 选择一次能补齐缺口的查询
 
+- 流程调查只补委派的缺口，沿用主会话的大纲和已核实范围。陌生文件先看精简结构，再按方法或 Read offset/limit 核实，相邻范围可合读。候选的 `hasBody` 表示有无方法体，核实接收者与签名后可将 `retry` 直接传给 `read_symbol`。多实现需另查调用方或绑定证据。
 - 问位置用 `search_symbol` 或 `get_symbol_at`，找到即停。查引用、实现或继承用 `find_references`。文件名用 `search_file`，文档章节用 `search_docs`，路由、文案、SQL 和配置键用 `search_text`（context 0–5）。用 paths 或 extensions 收窄，沿用多源项目返回的绝对路径。
 - 已知关键方法，直接 `read_symbol`，需要直接下游就加 `includeCalls: true`。用 name + container 或准确的 file + line，避免用第 1 行试读文件。遇到候选先核对签名，按所选 file、line、column、name、kind 重试。遇到大类大纲直接挑目标方法。缺大纲才查 `get_file_structure`（detail=minimal，kinds=["method","constructor"]）。
 - 只问调用关系或缺上游时用 `analyze_calls`（outgoing 或 incoming，depth 1，maxNodes 12）。已有直接调用时跳过同向查询。静态推断可能漏报，按需核实影响判断的 medium / low、接口分派和异步边界。文本命中本身不能证明调用。

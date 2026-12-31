@@ -40,7 +40,12 @@ describe("PreToolUse / PostToolUse hooks", () => {
         return true;
       },
     };
-    await runHook(kind, { stdin: input as unknown as NodeJS.ReadableStream, stdout: stdout as unknown as NodeJS.WritableStream }, { ...process.env, ZCODE_PLUGIN_DATA: dataDir });
+    const env: NodeJS.ProcessEnv = { ...process.env, ZCODE_PLUGIN_DATA: dataDir };
+    // Keep tests deterministic when the suite itself runs inside a ZCode session.
+    delete env.ZCODE_SESSION_ID;
+    delete env.CLAUDE_SESSION_ID;
+    delete env.CLAUDE_CODE_SESSION_ID;
+    await runHook(kind, { stdin: input as unknown as NodeJS.ReadableStream, stdout: stdout as unknown as NodeJS.WritableStream }, env);
     return parseHookOutput(output);
   }
 
@@ -304,13 +309,16 @@ describe("PreToolUse / PostToolUse hooks", () => {
     expect(context).toContain("search_text");
   });
 
-  it.each(["请帮我看看 直播 审核是如何执行的。", "直播审核执行流程", "帮我梳理直播审核的链路", "订单是怎么处理的？"])(
+  it.each(["请帮我看看 直播 审核是如何执行的。", "直播审核执行流程", "帮我梳理直播审核的链路", "订单是怎么处理的？", "订单的完整执行流程是什么"])(
     "suggests a shallow main path for %s without picking an agent",
     async (prompt) => {
       const context = hookSpecific(await hook("prompt", { prompt }))?.additionalContext as string;
       expect(context).toContain("analyze_calls");
       expect(context).toContain("depth 1");
       expect(context).toContain("read_symbol");
+      expect(context).toContain("get_file_structure");
+      expect(context).toContain("Read offset/limit");
+      expect(context).toContain("distinct gap");
       expect(context).toContain("includeCalls");
       expect(context).toContain("Stop once the main path");
       expect(context).not.toMatch(/prefer|explorer/i);

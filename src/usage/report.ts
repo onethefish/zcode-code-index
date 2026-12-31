@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { DAY, latency, TOOLS, type QueryTool } from "./common.js";
 import { hostUsage, sessionDbPath } from "./host.js";
+import type { Observations } from "./navigation.js";
 import { OUTCOMES, type Outcome } from "./results.js";
 import { HOOKS, QUESTIONS, readUsage, RETENTION, type Question } from "./store.js";
 
@@ -31,7 +32,8 @@ function turnState() {
   };
 }
 
-function localUsage(db: DatabaseSync, enabled: boolean, from: number, now: number, linked: Set<string>) {
+function localUsage(db: DatabaseSync, enabled: boolean, from: number, now: number, linked: Set<string>,
+    observations: Observations, since: number) {
   const totals = metrics();
   const tools = new Map(TOOLS.map(name => [name, metrics()]));
   const turns = new Map<string, ReturnType<typeof turnState>>();
@@ -88,6 +90,14 @@ function localUsage(db: DatabaseSync, enabled: boolean, from: number, now: numbe
     }
     if (!turn || !key) { unlinked++; continue; }
     linked.add(key);
+    if (enabled && Number(row.at) >= since && (
+      (name === "read_symbol" && (outcome === "ambiguous" || outcome === "source")) ||
+      (name === "get_file_structure" && outcome === "hit")
+    )) {
+      const events = observations.get(key) ?? [];
+      events.push({ at: Number(row.at), outcome, scope });
+      observations.set(key, events);
+    }
     turn.used = true;
     turn.hit ||= hit;
     turn.ambiguous ||= outcome === "ambiguous" && !!row.trackable;
@@ -138,14 +148,15 @@ export function usageReport(dir: string, days: number, now = Date.now(), path = 
   let localError = false;
   let salt: string | undefined;
   const turns = new Set<string>();
+  const observations: Observations = new Map();
   try {
     local = readUsage(dir, (db, config) => {
       salt = config.salt;
-      return localUsage(db, config.enabled === 1, Math.max(from, now - RETENTION), now, turns);
+      return localUsage(db, config.enabled === 1, Math.max(from, now - RETENTION), now, turns, observations, config.since ?? from);
     });
   } catch {
     localError = true;
   }
-  const host = hostUsage(from, now, path, local && salt ? { salt, turns } : undefined);
+  const host = hostUsage(from, now, path, local && salt ? { salt, turns, observations } : undefined);
   return { days, now, host, local: local ?? null, localError };
 }

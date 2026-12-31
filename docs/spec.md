@@ -28,6 +28,7 @@ MCP server `code-index`（stdio，Node ≥ 24），工具：
   - 源码结果含 `symbol, startLine, endLine, source, truncated`。默认最多 120 行，上限 400 行。精确方法和小类型支持部分预览，能完整容纳的类型仍返回全文。
   - 类型超过默认行数或字符预算且本次无法完整返回时，给 `mode: "outline", symbol, reason, truncated: true, outline[{name, kind, line, column, endLine}], total, outlineTruncated, hint`。优先直接可调用成员，无可调用成员时列其他直接成员。上限 24 项，按 `symbol.file` 和成员行列读取。
   - 定位歧义或未命中给 `error, candidates, total, truncated, hint`。`total` 只计原条件匹配数。至多 8 项，歧义时给匹配项，未命中时建议同名或附近声明。有文件约束时不跨文件。按候选的 file、line、column、name 和 kind 消歧，预算允许时附签名。
+  - 候选可含 `hasBody`，缺失表示未知。完整就绪的索引中，同名同种类匹配只有一个带体、其余均确认无体时，预算允许就附 `retry{file,line,column,name,kind}`。不自动返回源码或据此确定调用目标。
   - `includeCalls` 默认为 false。开启时函数、方法和构造器附 `calls{direction: "outgoing", targets[{symbol, kind, file, line, column, via[{line, column, kind, confidence}]}], truncated, reasons}`。按完整声明解析最多 64 个调用点、8 个直接下游、每个目标 3 个调用点。调用点属于当前源码文件。图或字符限制分别记为 `graphLimit`、`maxChars`。源码和调用关系共用返回预算，截断分别标记。
 - `search_text(query, paths?, extensions?, caseSensitive?, limit?, context?, maxChars?)` → `matches[{file, line, column, text, before?, after?, clipped?}], scanned, skipped, truncated, reasons, adjusted?`。单行字面量默认不区分大小写，每行一次，默认 30 行。整数 context 限幅至 0–5，正整数 limit 封顶 200，maxChars 最小 512、封顶 24000。调整时返回生效值，例如 `context: 6` 得到 `adjusted: {"context":5}`。按清单筛选后最多扫描 5000 个文件或 64 MiB。两项工具的紧凑 JSON 字符预算默认 8000，包含转义和元数据。
 - `get_file_structure(file, detail?, kinds?)`（默认 full，minimal 省略签名和文档并始终给出 endLine，kinds 过滤保留祖先，文档不受影响） → `outline[]`（源码：嵌套 `{kind, name, line, endLine?, signature, doc?, children?}`，叶子不带空 `children`、单行声明不带 `endLine`；文档：`kind: "document"`, `outline[]` 为嵌套标题 `{name, level, line, endLine, children?}`）
@@ -38,7 +39,9 @@ MCP server `code-index`（stdio，Node ≥ 24），工具：
 - `search_file(pattern, paths?, limit?)` → `folders[{dir, files[]}]`（按目录分组，完整路径 = `dir` + `/` + 文件名；超过 `limit` 时带 `hint`）
 - `index_status()` → `state, filesIndexed, filesPending, filesFailed, symbols, references, docSections, indexing, partial, stale, projectRoot, roots`
 
-扩展（`.zcode-plugin/plugin.json` 的 `extension`）：入口 `extension-main.mjs`，视图 `index-manager`（`extension-view-index-manager.js`，提供 `list_projects` / `set_project_enabled` / `update_project` / `delete_project` 四个视图工具），命令 `open-index-manager`，并在 `nav.primary` 与 `sidePane.launcher` 提供入口。
+扩展（`.zcode-plugin/plugin.json` 的 `extension`）以 `extension-main.mjs` 为入口。视图 `index-manager` 提供项目工具 `list_projects`、`set_project_enabled`、`update_project`、`delete_project`，以及 `usage_report(days: 1 | 7 | 30)`、`set_usage_enabled(enabled)` 和 `clear_usage()`。命令为 `open-index-manager`，在 `nav.primary` 与 `sidePane.launcher` 提供入口。
+
+使用分析保留按轮恢复和采用率，另按调用区分直接返回、同轮精确重试、普通 Read 完整包含候选实现或仅有交集、结构后同文件阅读及字节。仅开启插件统计时核对宿主位置。主子会话按完整父链、请求 ID 与请求时间窗汇总，无法归属的样本单列。用量只读 `ZCODE_SESSION_DB_PATH` 或本机会话库，路径、源码、查询与对话正文不进入分析库和报表。
 
 hook 子命令：`mcp-server.mjs hook session-start|prompt|pre-tool|post-tool`（读 stdin JSON，输出 `hookSpecificOutput.additionalContext`；`pre-tool` 可带 `updatedInput` 改写子代理派发提示；从不失败）。
 
@@ -48,6 +51,7 @@ hook 子命令：`mcp-server.mjs hook session-start|prompt|pre-tool|post-tool`�
 
 | 场景 | 验证 |
 | --- | --- |
+| 宿主只读、可选记录与清除、并行及跨轮排除、连续行号与多候选覆盖、主子请求去重、多轮及缺失父链、中英文面板 | `tests/usage/*.test.ts` |
 | 临时项目（TS + Java + Markdown）冷启动、全部 10 个工具、版本与白名单一致性、禁用分支、重启复用、四类 hook、sh 包装器 | `npm run smoke`（已通过） |
 | 提取器输出契约（符号种类、容器、引用种类、import、CRLF、破损输入不抛错） | `tests/extract/*.test.ts` |
 | 只重索引变化文件；删除级联；跨进程复用；版本变化重建；失败文件不反复重试；大小写不同的类型提及合并；触碰文件即时重建 / 未变化不动 | `tests/index/pipeline.test.ts` |

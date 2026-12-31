@@ -11,6 +11,7 @@ license: MIT
 
 ## 选择最短路径
 
+- **流程入口**　先复用已知位置。陌生文件先查一次 `get_file_structure`（detail=minimal），再按方法核实。相邻实现可以合并为一次带 offset/limit 的 Read。遇到同名声明，`hasBody` 只表示有无方法体，核对接收者、签名后可直接将 `retry` 作为 `read_symbol` 参数。多个实现时结合调用方与绑定配置确认。
 - **定位**　文件名用 `search_file`，声明用 `search_symbol`，位置解析用 `get_symbol_at`，引用、实现和继承用 `find_references`。只问位置时给出位置即可。
 - **关键方法**　直接 `read_symbol`，同时需要下游就加 `includeCalls: true`。用 name + container 或准确的 file + line。不要用 line=1 试读文件。定位失败时核对候选签名，按其 file、line、column、name、kind 重试。大类返回大纲时直接选方法，缺结构时才查 `get_file_structure`（detail=minimal，kinds=["method","constructor"]）。
 - **业务流程**　只有业务词时用 `search_text` 查路由、配置、SQL 或界面文案，context 取 0–5。只需调用关系或缺上游时用 `analyze_calls`（outgoing 或 incoming，depth 1，maxNodes 12）。不重查已有的直接调用。按需核对 medium / low、接口分派和异步边界。核实入口、关键判断、状态变化和结果后结束，仅追查影响结论的缺口、冲突或明确要求的分支。
@@ -20,6 +21,6 @@ license: MIT
 
 ## 主会话与委派
 
-简单问题就地回答。确需委派时保留用户指定的角色，附已知证据、文件行范围、待核实问题与停止条件，避免多方重查同一链路。可选只读角色 `zcode-code-index:code-index-explorer` 可直接查索引。给内置 Explore 提供具体位置。
+简单问题就地回答。按用户指定的角色和范围委派，附已知证据、文件行范围、一个待核实问题与停止条件。主会话处理互不重叠的分支，复用子报告，仅在缺证或冲突时补读，避免父子同时全仓探索或重复整读。可选只读角色 `zcode-code-index:code-index-explorer` 可直接查索引。给内置 Explore 提供具体位置。
 
 默认请子智能体简短返回结论、关键主链与精确的 `file:line`，仅列影响判断的未确认项。省略搜索过程和大段源码。明确要求详细调查时按要求展开。

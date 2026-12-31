@@ -88,6 +88,8 @@ class Flow {
   void execute() { taskRepository.getById(1); taskRepository.submit(); }
   void getById(int id) {}
 }
+interface Sender { void sendNow(); }
+class Courier implements Sender { public void sendNow() {} }
 `);
   return dir;
 }
@@ -195,7 +197,20 @@ try {
   const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
   const market = JSON.parse(await readFile(join(root, "marketplace.json"), "utf8"));
   const buildInfo = JSON.parse(await readFile(join(pluginRoot, "BUILD_INFO.json"), "utf8"));
-  check([init.serverInfo?.version, market.plugins[0].version, builtManifest.version, buildInfo.version].every((v) => v === pkg.version), "MCP and package versions agree");
+  const lock = JSON.parse(await readFile(join(root, "package-lock.json"), "utf8"));
+  const manifest = JSON.parse(await readFile(join(root, "plugin", ".zcode-plugin", "plugin.json"), "utf8"));
+  const readme = await readFile(join(root, "README.md"), "utf8");
+  const cliVersion = await new Promise((resolve, reject) => {
+    const cli = spawn(process.execPath, [serverPath, "--version"]);
+    let out = "";
+    cli.stdout.on("data", chunk => out += chunk);
+    cli.once("error", reject);
+    cli.once("close", code => resolve(code === 0 ? out.trim() : ""));
+  });
+  check([init.serverInfo?.version, cliVersion, lock.version, lock.packages[""].version, market.plugins[0].version,
+    manifest.version, builtManifest.version, buildInfo.version].every(v => v === pkg.version) &&
+    readme.includes("### " + pkg.version) && readme === await readFile(join(pluginRoot, "README.md"), "utf8"),
+    "MCP, --version, lockfile, manifests, build info and README agree");
   check(Boolean(init.serverInfo?.name), `initialize -> ${init.serverInfo?.name} ${init.serverInfo?.version}`);
   notify("notifications/initialized", {});
 
@@ -242,6 +257,10 @@ try {
   check(outline.outline.length === 2 && outline.outline[0].name === "Store" && outline.outline[0].doc === "Holds items.", `get_file_structure -> ${outline.outline.map((n) => `${n.kind} ${n.name}(${n.children?.length ?? 0})`).join(", ")}`);
 
   const queryTool = async (name, args) => text(await request("tools/call", { name, arguments: args }));
+  const ambiguous = await queryTool("read_symbol", { name: "sendNow" });
+  check(!ambiguous.source && ambiguous.candidates[0].hasBody && ambiguous.candidates[1].hasBody === false &&
+    (await queryTool("read_symbol", ambiguous.retry)).source === "public void sendNow() {}",
+    "bundled extractor preserves method bodies and precise read_symbol retries");
   const minimal = await queryTool("get_file_structure", { file: "src/store.ts", detail: "minimal", kinds: ["method"] });
   check(minimal.outline.length === 1 && minimal.outline[0].children.length === 1 && !("signature" in minimal.outline[0]) &&
     minimal.outline[0].children[0].endLine === 5, "minimal method outline keeps Store.add with its parent");

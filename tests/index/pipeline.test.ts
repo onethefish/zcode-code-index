@@ -102,12 +102,14 @@ describe("IndexPipeline", () => {
   it("rebuilds when the index version changes", async () => {
     await pipeline.close();
     pipeline = await open(root, data);
-    pipeline.store.setMeta("index_version", "outdated");
+    pipeline.store.db.exec("ALTER TABLE symbols DROP COLUMN has_body");
+    pipeline.store.setMeta("index_version", "3");
     await pipeline.close();
     pipeline = await open(root, data);
     await pipeline.ensureFresh();
     expect(await pipeline.waitUntilComplete(30_000)).toBe(true);
-    expect(pipeline.store.getMeta("index_version")).not.toBe("outdated");
+    expect(pipeline.store.getMeta("index_version")).toBe("4");
+    expect(pipeline.store.symbolsByNameLower("alpha")[0]?.hasBody).toBe(true);
     expect(pipeline.status().filesIndexed).toBe(2);
     expect(pipeline.status().symbols).toBeGreaterThan(0);
     expect(pipeline.status().docSections).toBe(1);

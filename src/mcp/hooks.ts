@@ -34,7 +34,7 @@ const FLOW_PROMPT_TRIGGERS =
 
 const TOOL_POINTER =
   "Reuse evidence. Try search_symbol, search_file, search_text or search_docs before shell searches. Use read_symbol with includeCalls for a method and its callees. " +
-  "If delegating, pass concrete paths and line ranges and one gap. code-index-explorer is optional. Explore child sessions cannot call code-index tools.";
+  "If delegating, pass concrete paths and line ranges and one gap. Avoid repeating the child's investigation. code-index-explorer is optional. Explore child sessions cannot call code-index tools.";
 
 /** The plugin's own read-only exploration subagent: bare alias and canonical plugin-qualified name. */
 export const INDEX_EXPLORER_AGENT_NAME = "code-index-explorer";
@@ -58,7 +58,7 @@ const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 export const SUBAGENT_GUIDANCE_MARKER = "[code-index subagent guidance]";
 export const SUBAGENT_INDEX_GUIDANCE = [
   SUBAGENT_GUIDANCE_MARKER,
-  "For code lookup, reuse evidence. Try search_symbol, search_file, search_text, search_docs or read_symbol with includeCalls if available. Skip disabled tools. Stop when answered. Default to a brief conclusion, file:line and material gaps.",
+  "Reuse supplied evidence. Fill the assigned gap with search_symbol, search_file, search_text or search_docs if available. Map unfamiliar files with get_file_structure, verify via read_symbol with includeCalls or a bounded Read. Skip disabled tools. Stop when answered. Return a brief conclusion, file:line and material gaps.",
 ].join(" ");
 
 export const EXPLORE_GUIDANCE_MARKER = "[code-index explore guidance]";
@@ -69,7 +69,7 @@ export const EXPLORE_GUIDANCE_MARKER = "[code-index explore guidance]";
  */
 export const EXPLORE_GUIDANCE = [
   EXPLORE_GUIDANCE_MARKER,
-  "Reuse supplied evidence. Read only the line ranges needed for the main path. Avoid repeated searches and consecutive slices. Stop when answered. Default to a brief conclusion, file:line and material gaps.",
+  "Reuse supplied evidence. Read only the line ranges needed for the assigned gap (offset/limit). Avoid repeating the parent's investigation or reading in consecutive slices. Stop when answered. Return a brief conclusion, file:line and material gaps.",
 ].join(" ");
 
 interface ToolWatchState {
@@ -251,12 +251,12 @@ function promptContext(project: ResolvedProject, dataDir: string, symbols: boole
   const hint = indexHint(project, dataDir);
   if (hint) parts.push(hint);
   if (flow) {
-    parts.push("Reuse evidence. Find entry via search_symbol or search_text. For edges alone use analyze_calls (depth 1, maxNodes 12). For source + callees use read_symbol with includeCalls. Stop once the main path answers the question. Cite file:line.");
+    parts.push("Reuse evidence. Find entry via search_symbol/search_text. Outline via get_file_structure. Trace via analyze_calls depth 1. Verify via read_symbol + includeCalls or Read offset/limit. Stop once the main path is clear. Cite file:line.");
   } else if (symbols) {
     parts.push("Try search_symbol for definitions, find_references for usages, shallow analyze_calls for calls or read_symbol with includeCalls for source + callees. Stop when answered.");
   }
   if (docs) parts.push("Use search_docs for sections and lines.");
-  parts.push("If delegating, share evidence and one gap.");
+  parts.push("If delegating, share evidence and a distinct gap.");
   return parts.join(" ");
 }
 

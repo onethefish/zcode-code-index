@@ -46,7 +46,7 @@ src/util           路径、日志、原子写
 | 管理任务进度 | `IndexAdminService.jobs`（扩展进程内存） | 面板轮询 `list_projects` 读取；任务结束保留最近结果 |
 | 管理面板统计缓存 | `<dataDir>/projects/<key>/summary.json` | `IndexPipeline` 在扫描 / 索引（节流）/ 结束 / 关闭时写入；记录 `index.sqlite` 与 WAL 的 size/mtime 签名；`IndexAdminService` 只读它，不打开索引库；缓存缺失且库较大时由 `summary-worker.mjs` 后台计算并回写 |
 | Hook 提醒状态 | `<dataDir>/hook-state/<会话摘要>.json` | 仅用于控制提醒和去重。派发或状态查询会重置计数。新文件不含原始会话 ID、工具调用 ID 和工作目录。缺少会话 ID 时不跨调用累计。7 天过期清理 |
-| 宿主用量 | `~/.zcode/cli/db/db.sqlite` 或 `ZCODE_SESSION_DB_PATH` | 只读三张用量表，按需在独立 worker 中汇总。无写入、迁移或读写模式回退 |
+| 宿主用量 | `~/.zcode/cli/db/db.sqlite` 或 `ZCODE_SESSION_DB_PATH` | 只读三张用量表、会话父链和按需核对的工具位置。在独立 worker 中汇总。无写入、迁移或读写模式回退 |
 | 插件分析 | `<dataDir>/usage.sqlite` | 首次选择开启才创建。独立于项目开关、索引和提醒状态。仅扩展视图可切换或清除 |
 
 ## 使用分析的数据流
@@ -56,6 +56,8 @@ src/util           路径、日志、原子写
 3. MCP 优先从 `ctx.mcpReq._meta["com.zcode/request-context"]` 读取 `session_id`、`turn_id` 和 `runtime_scope`，兼容扁平元数据。Hook 使用载荷内的驼峰或下划线字段。用插件库中的随机密钥为会话与轮次组合计算 HMAC。返回面板的只有汇总，不传密钥或轮次标识。缺少 ID 时不使用目录、PID 或时间推断。
 4. `UserPromptSubmit` 只记录规则类别，混合问题按流程、文档、引用与调用、定义与结构、其他的优先级归入一类。按轮累计采用、命中、引导、提醒、尝试、派发和实际状态查询，未分类和关闭项目单列。既有 `PreToolUse` 提醒状态中的 `indexCalls` 不作为采用证据。
 5. `src/usage/store.ts` 只写固定字段。MCP 将数值与枚举交给下一次事件循环写入，Hook 在短事务内写入。开关和清除操作更换记录代次，迟到的旧写入会丢弃。清除还会重置关联密钥。写入和切换时清理 7 天前的事件，报表始终排除过期记录。锁冲突或损坏时跳过统计，插件工具和 Hook 仍返回原结果。
+6. `src/usage/navigation.ts` 在启用统计且有本机对应回调时才运行。按 HMAC 轮次、工具结果类别和回调时间筛选，再用宿主会话和工具调用 ID 连接 `tool_usage` 与 `part`，校验名称、完成状态和截断。SQLite 在内存中核验普通 Read 的制表符行号前缀是否连续，拒绝偏移或限行矛盾、行号跳跃、未编号输出和超过 1 MiB 的工具记录。只投影定位和计量字段，不将源码或对话正文交给 JS。相对路径以宿主会话目录解析，绝不按文件名后缀猜测。只计后续启动的同轮读取。候选按歧义调用去重，字节按 Read 去重。直接命中和原有按轮恢复率在缺失宿主位置时仍可用。停用后不再访问工具位置，重新开启或清除时重置核对起点。
+7. `src/usage/families.ts` 按请求开始时间过滤 `model_usage`，以物理请求 `id` 去重，分别计量主会话的 `main_turn` 和子会话的 `subagent`。每个请求只能归入一条完整的 `session.parent_id` 父链。父链缺失、循环、角色或重复 ID 内容冲突则排除。以整组窗口内是否观察到索引查询分层，主轮数单列，绝不根据相近时间或共享 trace 推测问题归属。不累加父子耗时。该汇总独立于旧的同轮指标，不计算节省。
 
 ## 事件顺序
 
@@ -116,14 +118,14 @@ indexing (runIndexing)
 | 表 | 内容 | 索引 |
 | --- | --- | --- |
 | `files` | path（项目相对、posix）、lang、package、size、mtime_ms、content_hash、status、error | path UNIQUE |
-| `symbols` | 声明级符号：name、kind、container、qualified_name、range、signature、doc、modifiers | name_lower、qualified_name、(file_id, line) |
+| `symbols` | 声明级符号含 name、kind、container、qualified_name、range、signature、doc、modifiers、has_body | name_lower、qualified_name、(file_id, line) |
 | `java_types` | Java 字段声明位置的类型，以及局部变量或参数作接收者时调用点的类型，去除泛型参数。随文件重建或删除 | (file_id, line, col) |
 | `refs` | 引用：name、kind（call/type/value/import/extends/implements/new/annotation）、range、receiver、container | (name_lower, kind)、(file_id, line) |
 | `type_uses` | 纯类型提及按 (file_id, name_lower) 聚合计数 | name_lower |
 | `imports` | file_id → module、items | (file_id, module) |
 | `doc_sections` | 文档章节：title/title_lower、path/path_lower（标题面包屑）、level、line、end_line、content_start_line、content/content_lower | (file_id, line) |
 
-0.7.2 沿用 0.7.0 的 `INDEX_VERSION = "3"`。索引格式版本变化时自动重建项目索引。来自同一模块的多条 import 在写入前合并。
+0.10.0 使用 `INDEX_VERSION = "4"`。打开旧库时在写事务内复查并补齐 `symbols.has_body`，再按原有格式版本机制自动重建。Java、TypeScript、Kotlin、Go 提取器按语法节点记录方法或函数是否带体，解析错误或不支持的声明保留 NULL。来自同一模块的多条 import 在写入前合并。
 
 ## 引用解析（查询时）
 
@@ -141,6 +143,7 @@ Java 方法调用优先按声明查找。在字段所属文件解析类型，检
 
 - 流水线固定源目录的真实路径，并缓存最近一次扫描的文件键。两个工具与索引 worker 共用 `source-file.ts`，在读取前核对根目录、真实路径、文件种类、大小、打开后文件身份，按预检长度读取并复查时间戳。项目内重定向的链接也跳过。
 - `read_symbol` 严格匹配文件路径和容器后缀。同一相对路径出现在多个源根时要求明确路径。无文件且声明不唯一时只给索引候选。指定文件或匹配到唯一声明后，检查文件状态、原始字节哈希，并在异步读取后复查文件和符号。发现不一致时拒绝返回源码或大纲，必要时触发重新索引。行列从 1 开始，列按 UTF-16 计，结束列不包含在内。
+- 歧义分支在裁剪到 8 项和字符预算前检查所有匹配。仅索引就绪、未过期且所有同名同类候选的标记已知、恰有一个带方法体时，优先列出该项并按预算附精确 `retry`。标记不证明继承或运行时分派。原查询仍返回歧义，重试走同一定位和校验路径。
 - 声明定位与候选建议分开。仅按位置读取时选择最内层声明，落在类型内的成员间隙时给候选。名称或种类不能将方法内的位置改指到外层类型。无匹配时先按名称、容器和种类排序，再比较行列距离。建议不参与自动选择。
 - 声明可完整返回时保留源码。超出默认读取预算且本次无法读全的类型改给直接可调用成员的行列大纲。容器和源码范围共同限定成员，排除嵌套类型的方法和同文件的其他类型。缺少可调用成员时退到其他直接成员。
 - `includeCalls` 在确认函数、方法或构造器后调用同一个 `callTree`。SQLite 按文件、限定名、起止行列和引用种类筛选下游调用点，多取一个判断是否超过 64 个。深度 1，节点上限 9（包括根），每个调用点最多保留 2 个候选。结果省略重复的调用方路径。调用关系可使用源码之外的剩余空间，长方法为调用关系预留约三分之一总预算。最外层 `truncated` 标注源码，`calls.truncated` 单独标注关系。下游是静态索引中的候选，未逐个打开目标文件验证。

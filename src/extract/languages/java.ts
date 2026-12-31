@@ -270,6 +270,7 @@ class JavaExtractor {
       this.sink.open({
         name,
         kind: "method",
+        hasBody: node.hasError ? undefined : !!body,
         range: rangeOf(node),
         signature: this.signatureBeforeBody(node),
         doc: this.doc(node),

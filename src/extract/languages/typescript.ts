@@ -208,6 +208,7 @@ class TsExtractor {
       this.sink.add({
         name,
         kind: "function",
+        hasBody: node.hasError ? undefined : !!node.childForFieldName("body"),
         range: rangeOf(node),
         signature: this.signatureBeforeBody(node),
         doc: this.doc(node),
@@ -226,6 +227,7 @@ class TsExtractor {
       this.sink.add({
         name,
         kind: name === "constructor" ? "constructor" : isAccessor ? "property" : "method",
+        hasBody: node.hasError || isAccessor ? undefined : !!node.childForFieldName("body"),
         range: rangeOf(node),
         signature: this.signatureBeforeBody(node),
         doc: this.doc(node),

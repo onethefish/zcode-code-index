@@ -115,7 +115,7 @@ async function serve(): Promise<void> {
     {
       title: "Read Symbol Source",
       description:
-        "Read one verified declaration by name + optional container or file + 1-based line. Misses and ambiguity suggest candidates. Large types that cannot fit return an outline; retry a method by file + line + column. Check truncated and startLine/endLine.",
+        "Read one verified declaration by name + container or file + 1-based line. On ambiguity check hasBody, receiver and signature, then pass retry if suitable. From outlines pick file + line + column. Check truncated and startLine/endLine.",
       annotations: readOnly,
       inputSchema: {
         ...locator,
@@ -189,7 +189,7 @@ async function serve(): Promise<void> {
     {
       title: "File Outline",
       description:
-        "Nested file outline. Prefer minimal for navigation, then read_symbol for a key method. Documents always return heading outlines.",
+        "Map an unfamiliar file with detail=minimal before tracing a workflow. Verify methods via read_symbol or nearby lines with Read offset/limit. Documents return headings.",
       inputSchema: {
         file: z.string().min(1).describe("Path of the file."),
         detail: z.enum(["full", "minimal"]).optional().describe("Default full includes signature and doc. Minimal keeps names, kinds and line ranges."),

@@ -70,6 +70,52 @@ describe("read-only ZCode usage", () => {
     ]);
   });
 
+  it("groups exact session ancestry once per model request across turns without adding parallel durations", () => {
+    db.exec(`
+      CREATE TABLE session(id PRIMARY KEY,parent_id);
+      INSERT INTO session VALUES ('private-root',NULL),('branch','private-root'),('nested','branch'),('other',NULL),
+        ('lost','gone'),('cycle','cycle2'),('cycle2','cycle');
+      INSERT INTO tool_usage VALUES ('branch','t1','${PREFIXES[1]}search_text','completed',111,114,3,4),
+        ('private-root','t1','${PREFIXES[0]}read_symbol','completed',111,115,4,5),
+        ('private-root','t1','${PREFIXES[0]}search_file','completed',111,115,4,5),
+        ('other','t1','${PREFIXES[0]}index_status','completed',111,115,4,5);
+      DROP TABLE model_usage;
+      CREATE TABLE model_usage(id,session_id,turn_id,query_source,input_tokens,cache_read_input_tokens,
+        output_tokens,computed_total_tokens,started_at,duration_ms);
+      INSERT INTO model_usage VALUES
+        ('r1','private-root','t1','main_turn',100,80,5,105,110,80),
+        ('r1','private-root','t1','main_turn',100,80,5,105,110,80),
+        ('r2','private-root','t2','main_turn',20,15,3,23,180,10),
+        ('r3','branch','t1','subagent',40,30,5,45,115,70),
+        ('r4','nested','x','subagent',5,2,1,6,117,65),
+        ('r5','private-root','t1','session_title',100,9,10,110,110,8),
+        ('r6','other','t1','main_turn',100,20,10,110,110,55),
+        ('r7','branch','x','subagent',100,9,10,110,98,4),
+        ('r8','lost','x','subagent',100,9,10,110,110,9),
+        ('r9','cycle','x','subagent',100,9,10,110,110,9),
+        ('r10','branch','x','main_turn',100,9,10,110,110,9),
+        ('r11','other',NULL,'main_turn',3,4,0,3,116,6),
+        (NULL,'private-root','t1','main_turn',1,0,0,1,116,6),
+        ('conflict','other','t1','main_turn',1,0,0,1,116,6),
+        ('conflict','branch','t2','subagent',1,0,0,1,116,6);
+    `);
+    const report = hostUsage(100, 200, path);
+    if (!("families" in report)) throw new Error("missing report");
+    expect(report.families).toMatchObject({
+      excluded: 5, duplicates: 2,
+      withIndex: {
+        roots: 1, children: 2, turns: 2, multiTurn: 1,
+        main: { requests: 2, cached: 95, uncached: 25, output: 8, tokens: 128 },
+        child: { requests: 2, cached: 32, uncached: 13, output: 6, tokens: 51 },
+        total: { requests: 4, measured: 4, cached: 127, uncached: 38, output: 14, tokens: 179 },
+      },
+      withoutIndex: { roots: 1, children: 0, unknownTurns: 1, total: { requests: 2, measured: 1, tokens: 110 } },
+    });
+    expect(JSON.stringify(report.families)).not.toMatch(/duration|private-root|nested|branch|r11/);
+    db.exec("DROP TABLE session");
+    expect(hostUsage(100, 200, path)).toMatchObject({ families: null, calls: 3 });
+  });
+
   it("retains available metrics for empty, incomplete and older databases", () => {
     expect(hostUsage(0, 200, path)).toMatchObject({ calls: 0, median: null, usage: { matched: 0, tokens: null } });
     db.exec(`INSERT INTO tool_usage VALUES ('x','t','${PREFIXES[0]}search_file','completed',15,NULL,NULL,NULL);

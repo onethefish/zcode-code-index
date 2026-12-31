@@ -741,7 +741,7 @@
           [tr("输入 Token", "Input tokens"), number(u.input)],
           [tr("其中缓存读取", "Cached input"), number(u.cached)],
           [tr("输出 Token", "Output tokens"), number(u.output)],
-          [tr("整轮累计耗时", "Turn time"), number(u.duration) + " ms", tr(`有记录 ${u.timed} 轮`, `${u.timed} timed`)]
+          [tr("轮次时长之和", "Sum of turn durations"), number(u.duration) + " ms", tr(`计时 ${u.timed} 轮，含并行重叠`, `${u.timed} timed, overlaps possible`)]
         ]) : note(tr("turn_usage 不兼容，整轮用量未知。", "Incompatible turn_usage. Turn usage unknown."));
         const model = m ? note(tr(`main_turn 独立核对 · ${count(m.matched, host.turns)} 轮，${number(m.requests)} 次请求，${number(m.tokens)} Token。`,
           `Separate main_turn check · ${count(m.matched, host.turns)} turns, ${number(m.requests)} requests, ${number(m.tokens)} tokens.`)) :
@@ -750,6 +750,64 @@
         return html + section(tr("同轮后续工具", "Subsequent tools"), note(tr(`有首次完成时间的轮次为 ${count(host.eligible, host.turns)}。只计此后启动的工具，各行轮次可重叠。后续阅读可能用于核实。`,
           `${count(host.eligible, host.turns)} turns have a first completion. Counts later starts only. Turns may overlap. Reads may verify results.`)) +
           (host.eligible ? table([tool, turns, calls, bytes, tr("体积样本", "Sized")], host.later.map(r => [r.name, r.turns, r.calls, r.bytes, r.measured])) : ""));
+      }
+
+      function familyPanel(host) {
+        if (host.error) return "";
+        const title = tr("主会话与子会话用量", "Main and child session usage");
+        const f = host.families;
+        if (!f) return section(title, note(tr("缺少可靠的父子关系或模型请求字段，无法汇总。", "Session links or request fields unavailable.")));
+        function group(g, label) {
+          if (!g.roots) return note(label + tr(" · 无可关联的请求", " · No linked requests"));
+          const headings = [tr("范围", "Scope"), tr("请求", "Requests"), tr("缓存读", "Cache reads"),
+            tr("未缓存输入", "Uncached input"), tr("输出", "Output"), tr("总 Token", "Total tokens"), tr("用量样本", "Measured")];
+          function row(name, t) {
+            return [name, t.requests, ...(t.measured ? [t.cached, t.uncached, t.output, t.tokens] : [null, null, null, null]), t.measured];
+          }
+          return '<strong>' + esc(label) + '</strong>' +
+            note(tr(`${g.roots} 组 · ${g.children} 个子会话 · 主会话 ${g.turns} 轮 · 多轮 ${g.multiTurn} 组 · 主轮不全 ${g.unknownTurns} 组`,
+              `${g.roots} groups · ${g.children} child sessions · ${g.turns} main turns · ${g.multiTurn} multi-turn · ${g.unknownTurns} with missing main turns`)) +
+            table(headings, [row(tr("主会话", "Main"), g.main), row(tr("子会话", "Child"), g.child), row(tr("合计", "Total"), g.total)]);
+        }
+        return section(title,
+          note(tr("按请求开始时间汇总所选时段内所有项目。按宿主父子关系分组，含后续轮次。多轮组可能有多个问题，不把子会话分配给某一轮。", "All projects by request start time. Host parent links group sessions across turns. A group can span questions. Children are never assigned to a guessed turn.")) +
+          group(f.withIndex, tr("观察到索引调用", "Index activity observed")) +
+          group(f.withoutIndex, tr("未观察到索引调用", "No observed index activity")) +
+          note(tr(`按请求 ID 去重，重复 ${f.duplicates} 条，关联不明或冲突排除 ${f.excluded} 条。仅汇总用量字段齐全的请求，排除自动标题。并行时长不相加。组间差异不能视为插件节省。`,
+            `Deduplicated by request ID. ${f.duplicates} duplicates, ${f.excluded} unresolved or conflicting. Tokens use complete samples only. Titles excluded. Parallel times are not added. Differences do not measure savings.`)));
+      }
+
+      function navigationPanel(r, host) {
+        const nav = host.navigation;
+        const symbol = r.tools.find(tool => tool.name === "read_symbol");
+        const structure = r.tools.find(tool => tool.name === "get_file_structure");
+        const sample = (n, total) => total ? count(n, total) : "—";
+        const title = tr("源码核实路径", "Source verification paths");
+        let body = grid([
+          [tr("直接返回源码", "Source returned"), sample(symbol.results.source, symbol.calls), "read_symbol"],
+          [tr("歧义后重试命中", "Retry returned source"), sample(nav?.retried, nav?.candidates), tr("按歧义调用", "Per ambiguity")],
+          [tr("Read 完整覆盖实现", "Read covered body"), sample(nav?.covered, nav?.withBody), tr("有方法体候选", "With body candidates")],
+          [tr("Read 部分重叠", "Partial overlap only"), sample(nav ? nav.overlapping - nav.covered : 0, nav?.withBody), tr("排除完整覆盖", "Excludes full coverage")]
+        ]);
+        body += note(tr("直接返回包含成功重试。按调用核对同轮随后读到的同一候选，重试和普通 Read 可重叠。一次 Read 可覆盖多处实现。覆盖仅表示行范围相符。", "Source includes successful retries. Later reads must match a candidate in the same turn. Paths can overlap. One Read can cover several candidates. Coverage proves only a line range match."));
+        if (!r.enabled || !nav || !(nav.outlines || nav.candidates)) {
+          return section(title, body + note(!r.enabled ? tr("已停止记录，暂停核对宿主工具位置。", "Recording stopped. Location checks paused.") :
+            tr("样本不足。需要记录期间可关联的非空大纲或歧义候选，以及兼容的宿主工具记录。", "Insufficient samples. Requires linked outlines or candidates and compatible host tool records.")));
+        }
+        const a = nav.afterOutline;
+        body += grid([
+          [tr("结构后同文件 Read", "Same-file Read"), sample(nav.sameFile, nav.outlines), "get_file_structure"],
+          [tr("首次 Read 限行", "First Read limited"), sample(nav.limited, nav.sameFile), tr("指定 limit", "Explicit limit")],
+          [tr("结构后阅读字节", "Bytes after outline"), number(a.bytes), tr(`${a.calls} 次，计量 ${a.measured} 次`, `${a.calls} reads, ${a.measured} sized`)],
+          [tr("覆盖实现的 Read", "Covering reads"), nav.withBody ? number(nav.coveringReads.calls) : "—",
+            nav.coveringReads.bytes == null ? tr("字节未知", "Bytes unknown") : number(nav.coveringReads.bytes) + " B"]
+        ]);
+        body += note(tr(`本次开启后可核对歧义 ${count(nav.candidates, symbol.results.ambiguous)} 次，非空结构 ${count(nav.outlines, structure.hits)} 次。核实行号的 Read 有 ${nav.verifiedReads} 次，另有 ${nav.unreadable} 次位置不明。结构后字节按同轮同文件后续 Read 去重。`,
+          `Since enabling, linked ambiguities ${count(nav.candidates, symbol.results.ambiguous)}, outlines ${count(nav.outlines, structure.hits)}. Verified Read ranges ${nav.verifiedReads}, unresolved ${nav.unreadable}. Same-file Read bytes after outlines count once per call.`));
+        if (!nav.verifiedReads || !nav.withBody || !nav.outlines || nav.unreadable || nav.candidates < symbol.results.ambiguous || nav.outlines < structure.hits) {
+          body += note(tr("部分路径样本不足或无法核对，未观察到覆盖不等于检索失败。", "Some paths have insufficient samples or missing evidence. Missing coverage does not establish failure."));
+        }
+        return section(title, body);
       }
 
       function usageButton(action, label, cls, attrs) {
@@ -764,7 +822,7 @@
         let controls = usageButton("toggle", on ? tr("停止记录", "Stop recording") : tr("开启统计", "Enable"), on ? "" : "primary");
         if (r) controls += usageButton("clear", tr("清除统计", "Clear"), "danger");
         if (state.confirmClear) controls = usageButton("confirm", tr("确认清除", "Confirm clear"), "danger solid") + usageButton("cancel", t("cancel"));
-        let body = note(tr("仅本机记录结果类别、计数、耗时、字节与匿名轮次标识，最多统计近 7 天。关闭后停止新增，清除只影响插件统计。", "Local only. Records categories, counts, timing, sizes and pseudonymous turns for up to 7 days. Stopping preserves history. Clearing affects plugin statistics only."));
+        let body = note(tr("仅本机记录结果类别、计数、耗时、字节与匿名轮次标识，最多统计近 7 天。开启后刷新时只读核对工具位置和返回行号，不保存路径、查询或源码。清除只影响插件统计。", "Local categories, counts, timing, sizes and pseudonymous turns for up to 7 days. While enabled, refresh checks tool locations and returned line numbers. No paths, queries or source saved. Clear affects only plugin statistics."));
         if (state.confirmClear) body = '<div class="notice warn">' + tr("将清除所有日期的插件统计。开关、索引和宿主记录保持不变。", "Clear plugin statistics for all dates? Settings, indexes and host records will stay intact.") + '</div>';
         else if (r && r.first) body += note(tr("所选时段首条记录 · ", "First record in range · ") + fmtTime(r.first));
         else body += note(on ? tr("尚无记录。使用索引后点刷新查看。", "No records yet. Refresh after using the index.") :
@@ -844,9 +902,9 @@
         }
         const r = report.local;
         let html = pluginControl(report);
-        if (r && r.first) html += resultsPanel(r, report.host) + adoptionPanel(r);
-        html += hostPanel(report.host);
-        html += note(tr("— 表示缺少样本或数值未知。宿主与插件分别计量，不合并子会话。仅手动刷新此页。", "— indicates unknown values or missing samples. Sources are measured separately. Child sessions remain separate. Refresh manually."));
+        if (r && r.first) html += navigationPanel(r, report.host) + resultsPanel(r, report.host) + adoptionPanel(r);
+        html += hostPanel(report.host) + familyPanel(report.host);
+        html += note(tr("— 表示缺少样本或数值未知。宿主与插件分别计量，各表不能相加。仅手动刷新此页。", "— indicates unknown values or missing samples. Sources are measured separately. Do not add tables together. Refresh manually."));
         $("usage").innerHTML = html;
       }
 

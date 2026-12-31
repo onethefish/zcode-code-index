@@ -4538,6 +4538,7 @@ var GoExtractor = class {
       this.sink.open({
         name: name2,
         kind: "function",
+        hasBody: node.hasError ? void 0 : !!body2,
         range: rangeOf(node),
         signature: this.signatureBeforeBody(node),
         doc: docCommentAbove(node, this.source),
@@ -4563,6 +4564,7 @@ var GoExtractor = class {
         {
           name: name2,
           kind: "method",
+          hasBody: node.hasError ? void 0 : !!body2,
           range: rangeOf(node),
           signature: this.signatureBeforeBody(node),
           doc: docCommentAbove(node, this.source),
@@ -5132,6 +5134,7 @@ var JavaExtractor = class {
       this.sink.open({
         name: name2,
         kind: "method",
+        hasBody: node.hasError ? void 0 : !!body2,
         range: rangeOf(node),
         signature: this.signatureBeforeBody(node),
         doc: this.doc(node),
@@ -5822,6 +5825,7 @@ var KotlinExtractor = class {
       this.sink.open({
         name: name2,
         kind: "function",
+        hasBody: node.hasError ? void 0 : !!body2,
         range: rangeOf(node),
         signature: this.signatureBeforeBody(node, body2),
         doc: this.doc(node),
@@ -6935,6 +6939,7 @@ var TsExtractor = class {
       this.sink.add({
         name: name2,
         kind: "function",
+        hasBody: node.hasError ? void 0 : !!node.childForFieldName("body"),
         range: rangeOf(node),
         signature: this.signatureBeforeBody(node),
         doc: this.doc(node),
@@ -6951,6 +6956,7 @@ var TsExtractor = class {
       this.sink.add({
         name: name2,
         kind: name2 === "constructor" ? "constructor" : isAccessor ? "property" : "method",
+        hasBody: node.hasError || isAccessor ? void 0 : !!node.childForFieldName("body"),
         range: rangeOf(node),
         signature: this.signatureBeforeBody(node),
         doc: this.doc(node),
@@ -8531,7 +8537,7 @@ function indexableLangFor(filePath) {
 
 // src/index/store.ts
 import { DatabaseSync } from "node:sqlite";
-var INDEX_VERSION = "3";
+var INDEX_VERSION = "4";
 var SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
@@ -8563,7 +8569,8 @@ CREATE TABLE IF NOT EXISTS symbols (
   end_col INTEGER NOT NULL,
   signature TEXT NOT NULL,
   doc TEXT,
-  modifiers TEXT NOT NULL
+  modifiers TEXT NOT NULL,
+  has_body INTEGER
 );
 CREATE INDEX IF NOT EXISTS symbols_name ON symbols(name_lower, name);
 CREATE INDEX IF NOT EXISTS symbols_qualified ON symbols(qualified_name);
@@ -8634,6 +8641,12 @@ var IndexStore = class {
     this.db.exec("PRAGMA temp_store = MEMORY");
     this.db.exec("PRAGMA cache_size = -65536");
     this.db.exec(SCHEMA);
+    const needsBodyColumn = () => !this.db.prepare("PRAGMA table_info(symbols)").all().some((row) => row.name === "has_body");
+    if (needsBodyColumn()) {
+      this.transaction(() => {
+        if (needsBodyColumn()) this.db.exec("ALTER TABLE symbols ADD COLUMN has_body INTEGER");
+      });
+    }
   }
   close() {
     this.checkpoint();
@@ -8786,8 +8799,8 @@ var IndexStore = class {
     deleteImports.run(fileId);
     deleteSections.run(fileId);
     const insertSymbol = this.db.prepare(
-      `INSERT INTO symbols(file_id, name, name_lower, kind, container, qualified_name, line, col, end_line, end_col, signature, doc, modifiers)
-       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO symbols(file_id, name, name_lower, kind, container, qualified_name, line, col, end_line, end_col, signature, doc, modifiers, has_body)
+       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     const insertType = this.db.prepare("INSERT OR REPLACE INTO java_types(file_id, line, col, declared_type) VALUES(?, ?, ?, ?)");
     for (const symbol of data.symbols) {
@@ -8804,7 +8817,8 @@ var IndexStore = class {
         symbol.range.end.column,
         symbol.signature,
         symbol.doc ?? null,
-        symbol.modifiers.join(",")
+        symbol.modifiers.join(","),
+        symbol.hasBody === void 0 ? null : Number(symbol.hasBody)
       );
       if (symbol.declaredType) insertType.run(fileId, symbol.range.start.line, symbol.range.start.column, symbol.declaredType);
     }
@@ -9016,6 +9030,7 @@ var IndexStore = class {
       endLine: Number(row.end_line),
       endColumn: Number(row.end_col),
       signature: String(row.signature),
+      hasBody: row.has_body == null ? void 0 : row.has_body === 1,
       doc: row.doc ?? null,
       modifiers: String(row.modifiers).split(",").filter(Boolean)
     }));
@@ -9050,7 +9065,7 @@ var IndexStore = class {
     }));
   }
 };
-var SYMBOL_SELECT = `SELECT s.id, s.file_id, f.path AS file, s.name, s.kind, s.container, s.qualified_name, s.line, s.col, s.end_line, s.end_col, s.signature, s.doc, s.modifiers
+var SYMBOL_SELECT = `SELECT s.id, s.file_id, f.path AS file, s.name, s.kind, s.container, s.qualified_name, s.line, s.col, s.end_line, s.end_col, s.signature, s.doc, s.modifiers, s.has_body
                        FROM symbols s JOIN files f ON f.id = s.file_id`;
 var REF_SELECT = `SELECT r.file_id, f.path AS file, r.name, r.kind, r.line, r.col, r.end_line, r.end_col, r.receiver, r.container
                     FROM refs r JOIN files f ON f.id = r.file_id`;
@@ -11211,7 +11226,7 @@ for (const prefix of PREFIXES) {
 var RETENTION = 7 * DAY;
 var usagePath = (dir) => join13(dir, "usage.sqlite");
 function settings(db) {
-  const row = db.prepare("SELECT enabled, salt, generation FROM usage_settings WHERE id=1").get();
+  const row = db.prepare("SELECT * FROM usage_settings WHERE id=1").get();
   if (!row || typeof row.salt !== "string" || typeof row.generation !== "string") throw new Error("usage settings unavailable");
   return row;
 }
@@ -11236,12 +11251,13 @@ function changeUsage(dir, action) {
       `);
       db.prepare("INSERT INTO usage_settings VALUES (1, 0, ?, ?)").run(randomUUID2(), randomUUID2());
     }
-    settings(db);
+    const previous = settings(db);
+    if (!("since" in previous)) db.exec("ALTER TABLE usage_settings ADD COLUMN since INTEGER");
     if (action === "clear") {
       db.exec("DELETE FROM events");
-      db.prepare("UPDATE usage_settings SET salt=?, generation=? WHERE id=1").run(randomUUID2(), randomUUID2());
+      db.prepare("UPDATE usage_settings SET salt=?, generation=?, since=? WHERE id=1").run(randomUUID2(), randomUUID2(), Date.now());
     } else {
-      db.prepare("UPDATE usage_settings SET enabled=?, generation=? WHERE id=1").run(Number(action), randomUUID2());
+      db.prepare("UPDATE usage_settings SET enabled=?, generation=?, since=? WHERE id=1").run(Number(action), randomUUID2(), previous.enabled && action && previous.since || Date.now());
       prune(db);
     }
     db.exec("COMMIT");

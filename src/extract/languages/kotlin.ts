@@ -394,6 +394,7 @@ class KotlinExtractor {
       this.sink.open({
         name,
         kind: "function",
+        hasBody: node.hasError ? undefined : !!body,
         range: rangeOf(node),
         signature: this.signatureBeforeBody(node, body),
         doc: this.doc(node),

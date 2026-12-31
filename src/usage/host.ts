@@ -3,6 +3,10 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { HOST_TOOLS, latency, TOOLS, turnKey } from "./common.js";
+import { familyUsage } from "./families.js";
+import { navigationUsage, type Observations } from "./navigation.js";
+
+type LocalLink = { salt: string; turns: Set<string>; observations?: Observations };
 
 function failure(error: unknown) {
   const code = (error as { errcode?: number }).errcode;
@@ -41,12 +45,12 @@ export function sessionDbPath() {
 }
 
 /** Snapshot of usage facts only. Never retry with a writable handle, even for WAL or older schemas. */
-export function hostUsage(from: number, now: number, path = sessionDbPath(), local?: { salt: string; turns: Set<string> }) {
+export function hostUsage(from: number, now: number, path = sessionDbPath(), local?: LocalLink) {
   let db: DatabaseSync | undefined;
   try {
     if (!statSync(path, { throwIfNoEntry: false })) return { error: "missing" } as const;
     db = new DatabaseSync(path, { readOnly: true, timeout: 200 });
-    db.exec("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; BEGIN");
+    db.exec("PRAGMA temp_store=MEMORY; PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; BEGIN");
     const report = aggregate(db, from, now, local);
     db.exec("COMMIT");
     return report;
@@ -57,7 +61,7 @@ export function hostUsage(from: number, now: number, path = sessionDbPath(), loc
   }
 }
 
-function aggregate(db: DatabaseSync, from: number, now: number, local?: { salt: string; turns: Set<string> }) {
+function aggregate(db: DatabaseSync, from: number, now: number, local?: LocalLink) {
   const toolNames = [...HOST_TOOLS.keys()];
   const args = [from, now, ...toolNames];
   const plugin = `WITH plugin AS (
@@ -94,10 +98,19 @@ function aggregate(db: DatabaseSync, from: number, now: number, local?: { salt: 
   }
 
   let turns = 0, eligible = 0, shared = 0;
+  const observed = new Map<string, string[]>();
   for (const { session_id, turn_id, returned } of db.prepare(selected + " SELECT * FROM selected").iterate(...args)) {
     turns++;
     if (typeof returned === "number" && returned <= now) eligible++;
-    if (local && local.turns.has(turnKey(local.salt, session_id, turn_id)!)) shared++;
+    const key = local && turnKey(local.salt, session_id, turn_id);
+    if (key && local?.turns.has(key)) {
+      shared++;
+      if (local.observations?.has(key)) {
+        const ids = observed.get(String(session_id)) ?? [];
+        ids.push(String(turn_id));
+        observed.set(String(session_id), ids);
+      }
+    }
   }
 
   // Compare the two sources separately. A join between model rows and tool rows would multiply totals.
@@ -136,9 +149,16 @@ function aggregate(db: DatabaseSync, from: number, now: number, local?: { salt: 
     FROM per_turn GROUP BY name`).all(...args, ...groups.flat(), now);
   const later = Object.keys(followUps).map(name => follow.find(r => r.name === name) ?? { name, turns: 0, ...volume() });
 
+  // Optional projections fail independently on older or incompatible host schemas.
+  let families = null, navigation = null;
+  try { families = familyUsage(db, from, now, sessions); } catch { /* no reliable relationship or request fields */ }
+  if (observed.size && local?.observations) {
+    try { navigation = navigationUsage(db, from, now, observed, local.salt, local.observations); }
+    catch { /* no usable tool metadata */ }
+  }
   return {
     error: null, ...summarize(all), days: days.size, sessions: sessions.size, turns, probes, unlinked, eligible,
     shared: local ? shared : null, tools: [...tools].map(([name, counts]) => ({ name, ...summarize(counts) })),
-    usage, models, later,
+    usage, models, later, families, navigation,
   };
 }

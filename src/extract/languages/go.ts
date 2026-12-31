@@ -207,6 +207,7 @@ class GoExtractor {
       this.sink.open({
         name,
         kind: "function",
+        hasBody: node.hasError ? undefined : !!body,
         range: rangeOf(node),
         signature: this.signatureBeforeBody(node),
         doc: docCommentAbove(node, this.source),
@@ -233,6 +234,7 @@ class GoExtractor {
         {
           name,
           kind: "method",
+          hasBody: node.hasError ? undefined : !!body,
           range: rangeOf(node),
           signature: this.signatureBeforeBody(node),
           doc: docCommentAbove(node, this.source),

@@ -10,11 +10,11 @@ export const QUESTIONS = ["definition", "reference", "flow", "docs", "other"] as
 export type Question = typeof QUESTIONS[number];
 export const HOOKS = ["session", "prompt", "attempt", "statusAttempt", "dispatch", "agentGuide", "repeat", "large"] as const;
 type Hook = typeof HOOKS[number];
-type Settings = { enabled: number; salt: string; generation: string };
+type Settings = { enabled: number; salt: string; generation: string; since?: number };
 const usagePath = (dir: string) => join(dir, "usage.sqlite");
 
 function settings(db: DatabaseSync): Settings {
-  const row = db.prepare("SELECT enabled, salt, generation FROM usage_settings WHERE id=1").get();
+  const row = db.prepare("SELECT * FROM usage_settings WHERE id=1").get();
   if (!row || typeof row.salt !== "string" || typeof row.generation !== "string") throw new Error("usage settings unavailable");
   return row as Settings;
 }
@@ -41,12 +41,15 @@ export function changeUsage(dir: string, action: boolean | "clear"): void {
       `);
       db.prepare("INSERT INTO usage_settings VALUES (1, 0, ?, ?)").run(randomUUID(), randomUUID());
     }
-    settings(db);
+    // Older stores gain this boundary only on a user action. Never migrate during a tool call.
+    const previous = settings(db);
+    if (!("since" in previous)) db.exec("ALTER TABLE usage_settings ADD COLUMN since INTEGER");
     if (action === "clear") {
       db.exec("DELETE FROM events");
-      db.prepare("UPDATE usage_settings SET salt=?, generation=? WHERE id=1").run(randomUUID(), randomUUID());
+      db.prepare("UPDATE usage_settings SET salt=?, generation=?, since=? WHERE id=1").run(randomUUID(), randomUUID(), Date.now());
     } else {
-      db.prepare("UPDATE usage_settings SET enabled=?, generation=? WHERE id=1").run(Number(action), randomUUID());
+      db.prepare("UPDATE usage_settings SET enabled=?, generation=?, since=? WHERE id=1")
+        .run(Number(action), randomUUID(), previous.enabled && action && previous.since || Date.now());
       prune(db);
     }
     db.exec("COMMIT");

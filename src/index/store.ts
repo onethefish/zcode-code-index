@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { FileIndexData, RefKind, SymbolKind } from "../extract/types.js";
 
 /** Bump to invalidate every project index (schema or extraction semantics changed). */
-export const INDEX_VERSION = "3";
+export const INDEX_VERSION = "4";
 
 export type FileStatus = "pending" | "indexed" | "skipped" | "error";
 
@@ -29,6 +29,7 @@ export interface SymbolRow {
   endLine: number;
   endColumn: number;
   signature: string;
+  hasBody?: boolean;
   doc: string | null;
   modifiers: string[];
 }
@@ -103,7 +104,8 @@ CREATE TABLE IF NOT EXISTS symbols (
   end_col INTEGER NOT NULL,
   signature TEXT NOT NULL,
   doc TEXT,
-  modifiers TEXT NOT NULL
+  modifiers TEXT NOT NULL,
+  has_body INTEGER
 );
 CREATE INDEX IF NOT EXISTS symbols_name ON symbols(name_lower, name);
 CREATE INDEX IF NOT EXISTS symbols_qualified ON symbols(qualified_name);
@@ -183,6 +185,13 @@ export class IndexStore {
     this.db.exec("PRAGMA temp_store = MEMORY");
     this.db.exec("PRAGMA cache_size = -65536");
     this.db.exec(SCHEMA);
+    // clear() invalidates old rows, but preserves the table definitions.
+    const needsBodyColumn = () => !this.db.prepare("PRAGMA table_info(symbols)").all().some(row => row.name === "has_body");
+    if (needsBodyColumn()) {
+      this.transaction(() => {
+        if (needsBodyColumn()) this.db.exec("ALTER TABLE symbols ADD COLUMN has_body INTEGER");
+      });
+    }
   }
 
   close(): void {
@@ -372,8 +381,8 @@ export class IndexStore {
     deleteSections.run(fileId);
 
     const insertSymbol = this.db.prepare(
-      `INSERT INTO symbols(file_id, name, name_lower, kind, container, qualified_name, line, col, end_line, end_col, signature, doc, modifiers)
-       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO symbols(file_id, name, name_lower, kind, container, qualified_name, line, col, end_line, end_col, signature, doc, modifiers, has_body)
+       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const insertType = this.db.prepare("INSERT OR REPLACE INTO java_types(file_id, line, col, declared_type) VALUES(?, ?, ?, ?)");
     for (const symbol of data.symbols) {
@@ -391,6 +400,7 @@ export class IndexStore {
         symbol.signature,
         symbol.doc ?? null,
         symbol.modifiers.join(","),
+        symbol.hasBody === undefined ? null : Number(symbol.hasBody),
       );
       if (symbol.declaredType) insertType.run(fileId, symbol.range.start.line, symbol.range.start.column, symbol.declaredType);
     }
@@ -645,6 +655,7 @@ export class IndexStore {
       endLine: Number(row.end_line),
       endColumn: Number(row.end_col),
       signature: String(row.signature),
+      hasBody: row.has_body == null ? undefined : row.has_body === 1,
       doc: (row.doc as string | null) ?? null,
       modifiers: String(row.modifiers).split(",").filter(Boolean),
     }));
@@ -682,7 +693,7 @@ export class IndexStore {
   }
 }
 
-const SYMBOL_SELECT = `SELECT s.id, s.file_id, f.path AS file, s.name, s.kind, s.container, s.qualified_name, s.line, s.col, s.end_line, s.end_col, s.signature, s.doc, s.modifiers
+const SYMBOL_SELECT = `SELECT s.id, s.file_id, f.path AS file, s.name, s.kind, s.container, s.qualified_name, s.line, s.col, s.end_line, s.end_col, s.signature, s.doc, s.modifiers, s.has_body
                        FROM symbols s JOIN files f ON f.id = s.file_id`;
 const REF_SELECT = `SELECT r.file_id, f.path AS file, r.name, r.kind, r.line, r.col, r.end_line, r.end_col, r.receiver, r.container
                     FROM refs r JOIN files f ON f.id = r.file_id`;

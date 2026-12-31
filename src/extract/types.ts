@@ -46,6 +46,8 @@ export interface SymbolDef {
   range: Range;
   /** Single-line declaration signature (modifiers + name + parameters / type), <= 200 chars. */
   signature: string;
+  /** Syntactic callable body. Omitted for unsupported or uncertain declarations. */
+  hasBody?: boolean;
   /** Erased declared field type from the syntax tree, independent of signature truncation. */
   declaredType?: string;
   /** First sentence of the leading doc comment when present. */

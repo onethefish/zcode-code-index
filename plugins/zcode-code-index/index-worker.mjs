@@ -4375,6 +4375,7 @@ var GoExtractor = class {
       this.sink.open({
         name: name2,
         kind: "function",
+        hasBody: node.hasError ? void 0 : !!body2,
         range: rangeOf(node),
         signature: this.signatureBeforeBody(node),
         doc: docCommentAbove(node, this.source),
@@ -4400,6 +4401,7 @@ var GoExtractor = class {
         {
           name: name2,
           kind: "method",
+          hasBody: node.hasError ? void 0 : !!body2,
           range: rangeOf(node),
           signature: this.signatureBeforeBody(node),
           doc: docCommentAbove(node, this.source),
@@ -4969,6 +4971,7 @@ var JavaExtractor = class {
       this.sink.open({
         name: name2,
         kind: "method",
+        hasBody: node.hasError ? void 0 : !!body2,
         range: rangeOf(node),
         signature: this.signatureBeforeBody(node),
         doc: this.doc(node),
@@ -5659,6 +5662,7 @@ var KotlinExtractor = class {
       this.sink.open({
         name: name2,
         kind: "function",
+        hasBody: node.hasError ? void 0 : !!body2,
         range: rangeOf(node),
         signature: this.signatureBeforeBody(node, body2),
         doc: this.doc(node),
@@ -6772,6 +6776,7 @@ var TsExtractor = class {
       this.sink.add({
         name: name2,
         kind: "function",
+        hasBody: node.hasError ? void 0 : !!node.childForFieldName("body"),
         range: rangeOf(node),
         signature: this.signatureBeforeBody(node),
         doc: this.doc(node),
@@ -6788,6 +6793,7 @@ var TsExtractor = class {
       this.sink.add({
         name: name2,
         kind: name2 === "constructor" ? "constructor" : isAccessor ? "property" : "method",
+        hasBody: node.hasError || isAccessor ? void 0 : !!node.childForFieldName("body"),
         range: rangeOf(node),
         signature: this.signatureBeforeBody(node),
         doc: this.doc(node),
