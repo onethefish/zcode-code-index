@@ -23597,7 +23597,7 @@ var PERMITTED_X_MCP_HEADER_TYPES = /* @__PURE__ */ new Set([
   "number"
 ]);
 function scanXMcpHeaderDeclarations(inputSchema) {
-  const declarations = [];
+  const declarations2 = [];
   const seenLower = /* @__PURE__ */ new Map();
   const visit2 = (node2, path, reachable) => {
     if (node2 === null || typeof node2 !== "object") return void 0;
@@ -23613,7 +23613,7 @@ function scanXMcpHeaderDeclarations(inputSchema) {
       const prior = seenLower.get(lower);
       if (prior !== void 0) return `x-mcp-header '${raw}' is not case-insensitively unique (also declared as '${prior}')`;
       seenLower.set(lower, raw);
-      declarations.push({
+      declarations2.push({
         path,
         headerName: raw,
         type
@@ -23637,7 +23637,7 @@ function scanXMcpHeaderDeclarations(inputSchema) {
   const fault = visit2(inputSchema, [], true);
   return fault === void 0 ? {
     valid: true,
-    declarations
+    declarations: declarations2
   } : {
     valid: false,
     reason: fault
@@ -33562,11 +33562,11 @@ function createPromptHandler(name2, argsSchema, callback) {
     };
   }
 }
-function createCompletionResult(suggestions) {
+function createCompletionResult(suggestions2) {
   return { completion: {
-    values: suggestions.map(String).slice(0, 100),
-    total: suggestions.length,
-    hasMore: suggestions.length > 100
+    values: suggestions2.map(String).slice(0, 100),
+    total: suggestions2.length,
+    hasMore: suggestions2.length > 100
   } };
 }
 var EMPTY_COMPLETION_RESULT = { completion: {
@@ -34054,7 +34054,7 @@ ${resolved.roots.join("\n")}`;
 var SYMBOL_PROMPT_TRIGGERS = /(定义|在哪(声明|定义|实现|用到)|谁(调用|使用|引用|实现|继承)|调用(链|关系|者|树|图|栈)|被谁调用|引用|实现类|子类|父类|继承|符号|跳转|大纲|函数结构|类结构|依赖关系|\b(definition|defined|declare[ds]?|where is|who calls?|callers?|callee|call[- ]?(chain|graph|hierarch|tree|stack)|references?|usages?|us(es|ed by)|implements|extends|subclass|inherit|symbol|outline|go to)\b)/i;
 var DOC_PROMPT_TRIGGERS = /(文档|需求|prd|readme|规范|设计稿|设计文档|说明文档|方案文档|需求文档|研发文档|接口文档|wiki|\b(docs?|documentation|requirements?|specs?|design[- ]docs?|readme)\b)/i;
 var FLOW_PROMPT_TRIGGERS = /(?:执行|处理|业务|调用|审核|审批|运行)(?:的)?(?:流程|链路)|(?:梳理|分析|追踪|解释|看看|了解)[^。！？\n]{1,60}(?:链路|流程)|[\p{L}\d]{2}(?:如何|怎么|怎样)(?:执行|处理|流转|运行)(?:的|起来|[?？。！]|$)|\b(?:execution flow|trace the flow|call path)\b/iu;
-var TOOL_POINTER = "Use search_symbol for definitions, shallow analyze_calls for flows, read_symbol for key methods, search_text for literals and search_docs for docs. If delegating, pass concrete paths and line ranges, known evidence and one open question. code-index-explorer is optional. Explore child sessions cannot call code-index tools.";
+var TOOL_POINTER = "Reuse evidence. Try search_symbol, search_file, search_text or search_docs before shell searches. Use read_symbol with includeCalls for a method and its callees. If delegating, pass concrete paths and line ranges and one gap. code-index-explorer is optional. Explore child sessions cannot call code-index tools.";
 var INDEX_EXPLORER_AGENT_NAME = "code-index-explorer";
 var INDEX_EXPLORER_AGENT_CANONICAL_NAME = "zcode-code-index:code-index-explorer";
 var INDEX_TOOL_NAMES = /* @__PURE__ */ new Set([
@@ -34080,12 +34080,12 @@ var MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 var SUBAGENT_GUIDANCE_MARKER = "[code-index subagent guidance]";
 var SUBAGENT_INDEX_GUIDANCE = [
   SUBAGENT_GUIDANCE_MARKER,
-  "For code questions, reuse evidence. If available, try search_symbol, shallow analyze_calls or find_references, then read_symbol only for key methods. Use search_text for literals, search_docs for docs. Stop on disabled. Cite file:line and gaps."
+  "For code lookup, reuse evidence. Try search_symbol, search_file, search_text, search_docs or read_symbol with includeCalls if available. Skip disabled tools. Stop when answered. Default to a brief conclusion, file:line and material gaps."
 ].join(" ");
 var EXPLORE_GUIDANCE_MARKER = "[code-index explore guidance]";
 var EXPLORE_GUIDANCE = [
   EXPLORE_GUIDANCE_MARKER,
-  "Reuse the supplied evidence. Read only the line ranges needed for the main path. Avoid consecutive slices and long command output. Report file:line and gaps."
+  "Reuse supplied evidence. Read only the line ranges needed for the main path. Avoid repeated searches and consecutive slices. Stop when answered. Default to a brief conclusion, file:line and material gaps."
 ].join(" ");
 async function runHook(kind, streams, env = process.env) {
   try {
@@ -34196,12 +34196,12 @@ function promptContext(project, dataDir, symbols, docs, flow) {
   const parts2 = ["[code-index]"];
   if (!indexReady(project, dataDir)) parts2.push("Index building, check partial results.");
   if (flow) {
-    parts2.push("Reuse evidence. Locate the entry with search_symbol or search_text, trace the main path with analyze_calls (outgoing, depth 1, maxNodes 12). Verify key methods with read_symbol. Cite file:line and gaps.");
+    parts2.push("Reuse evidence. Find entry via search_symbol or search_text. For edges alone use analyze_calls (depth 1, maxNodes 12). For source + callees use read_symbol with includeCalls. Stop once the main path answers the question. Cite file:line.");
   } else if (symbols) {
-    parts2.push("Use search_symbol for definitions, find_references for usages, shallow analyze_calls for calls. Verify with read_symbol.");
+    parts2.push("Try search_symbol for definitions, find_references for usages, shallow analyze_calls for calls or read_symbol with includeCalls for source + callees. Stop when answered.");
   }
   if (docs) parts2.push("Use search_docs for sections and lines.");
-  parts2.push("If delegating, share evidence and scope only the missing step.");
+  parts2.push("If delegating, share evidence and one gap.");
   return parts2.join(" ");
 }
 function isIndexTool(toolName) {
@@ -34293,7 +34293,7 @@ function broadReminder(broad, phase, largeResult, indexCalls) {
   const when = indexCalls ? "since your last index query" : "before an index query";
   const note = broad.kind === "explore" ? " Explore child sessions cannot call code-index tools. Pass known ranges." : "";
   const action = phase === "post" && largeResult ? " touched many files" : "";
-  return `[code-index] A broad ${what}${action} ${when}. Try search_symbol, find_references, shallow analyze_calls, read_symbol, search_text or search_docs as relevant.${note}`;
+  return `[code-index] A broad ${what}${action} ${when}. Reuse results. Fill gaps with search_symbol, find_references, read_symbol, search_file, search_text or search_docs.${note}`;
 }
 function readSessionId(payload, env, cwd) {
   const fromPayload = typeof payload.session_id === "string" ? payload.session_id.trim() : "";
@@ -42012,6 +42012,14 @@ var IndexStore = class {
       this.db.prepare(`${REF_SELECT} WHERE r.file_id = ? AND r.line >= ? AND r.line <= ? ORDER BY r.line, r.col`).all(fileId, startLine, endLine)
     );
   }
+  /** Filter before limiting: overloads may share both a qualified name and a line. */
+  outgoingCallSites(symbol2, limit = -1) {
+    return this.mapRefs(this.db.prepare(
+      `${REF_SELECT} WHERE r.file_id = ? AND r.container = ? AND r.kind IN ('call', 'new')
+        AND (r.line, r.col) >= (?, ?) AND (r.line, r.col) < (?, ?)
+        ORDER BY r.line, r.col LIMIT ?`
+    ).all(symbol2.fileId, symbol2.qualifiedName, symbol2.line, symbol2.column, symbol2.endLine, symbol2.endColumn, limit));
+  }
   refsInFile(fileId) {
     return this.mapRefs(this.db.prepare(`${REF_SELECT} WHERE r.file_id = ? ORDER BY r.line, r.col`).all(fileId));
   }
@@ -42680,6 +42688,10 @@ var IndexPipeline = class _IndexPipeline {
   /** Every file the last scan listed (indexed or not), for file search; empty before the first scan. */
   listFiles() {
     return [...this.listed].sort();
+  }
+  /** A bare relative path can name different files in different source roots. */
+  isAmbiguousFile(input2) {
+    return this.multiRoot && this.expandPathPrefixes([input2]).filter((file2) => this.listed.has(file2)).length > 1;
   }
   /** Stored keys from the most recent scan only, including unindexed text formats. */
   async readListedFile(stored, remainingBytes = this.maxFileSizeBytes) {
@@ -43667,8 +43679,10 @@ var JavaLookup = class {
 var CALLABLE = /* @__PURE__ */ new Set(["function", "method", "constructor"]);
 var TYPE_LIKE = /* @__PURE__ */ new Set(["class", "interface", "struct", "record", "enum", "annotation", "trait", "type", "type_alias", "namespace", "object"]);
 var VALUE_LIKE = /* @__PURE__ */ new Set(["variable", "constant", "property", "field", "function", "class", "enum", "object", "struct", "record", "interface"]);
-function rangeCovers(symbol2, line) {
-  return symbol2.line <= line && symbol2.endLine >= line;
+var isCallable = (symbol2) => CALLABLE.has(symbol2.kind);
+var isTypeLike = (symbol2) => TYPE_LIKE.has(symbol2.kind);
+function rangeCovers(symbol2, line, column) {
+  return symbol2.line <= line && symbol2.endLine >= line && (column === void 0 || (symbol2.line !== line || column >= symbol2.column) && (symbol2.endLine !== line || column < symbol2.endColumn));
 }
 function locateSymbol(store, locator) {
   let candidates;
@@ -43680,7 +43694,7 @@ function locateSymbol(store, locator) {
     const wanted = locator.name?.toLowerCase();
     const line = locator.line;
     const column = locator.column;
-    candidates = file2 ? store.symbolsInFile(file2.id).filter((symbol2) => (!wanted || symbol2.name.toLowerCase() === wanted) && rangeCovers(symbol2, line) && (column === void 0 || (symbol2.line !== line || column >= symbol2.column) && (symbol2.endLine !== line || column < symbol2.endColumn))) : [];
+    candidates = file2 ? store.symbolsInFile(file2.id).filter((symbol2) => (!wanted || symbol2.name.toLowerCase() === wanted) && rangeCovers(symbol2, line, column)) : [];
   } else if (locator.name) {
     candidates = store.symbolsByNameLower(locator.name.toLowerCase());
   } else {
@@ -43930,20 +43944,25 @@ function callTree(store, root, direction, options = {}) {
       for (const reference of found.references) {
         if (reference.confidence === "low") continue;
         const caller = enclosingSymbol(store, reference.fileId, reference.container, reference.line);
-        const via = { file: reference.file, line: reference.line, kind: reference.kind, receiver: reference.receiver, confidence: reference.confidence };
+        const via = { file: reference.file, line: reference.line, column: reference.column, kind: reference.kind, receiver: reference.receiver, confidence: reference.confidence };
         if (caller) addEdge(String(caller.id), caller, void 0, via);
         else addEdge(`${reference.fileId}:file`, null, reference.file, via);
       }
     } else {
-      for (const ref of store.refsInFileRange(symbol2.fileId, symbol2.line, symbol2.endLine)) {
-        if (ref.kind !== "call" && ref.kind !== "new" || ref.container !== symbol2.qualifiedName) continue;
+      const limit = options.maxOutgoingSites;
+      const sites = store.outgoingCallSites(symbol2, limit === void 0 ? void 0 : limit + 1);
+      if (limit !== void 0 && sites.length > limit) {
+        sites.pop();
+        truncated = true;
+      }
+      for (const ref of sites) {
         const resolutions = resolveRef2(store, ref, contextFor(store, ref.fileId, contexts), contexts);
         const best = resolutions[0];
         if (!best || best.score < 0) continue;
         const targets = best.confidence === "high" ? [best] : resolutions.filter((entry) => entry.score >= 0 && entry.score >= best.score - 1);
         if (targets.length > 2) truncated = true;
         for (const { candidate, confidence } of targets.slice(0, 2)) {
-          addEdge(String(candidate.id), candidate, void 0, { file: ref.file, line: ref.line, kind: ref.kind, receiver: ref.receiver, confidence });
+          addEdge(String(candidate.id), candidate, void 0, { file: ref.file, line: ref.line, column: ref.column, kind: ref.kind, receiver: ref.receiver, confidence });
         }
       }
     }
@@ -43973,6 +43992,8 @@ function orderKey(edge) {
 // src/query/source.ts
 import { isUtf8 } from "node:buffer";
 import { createHash as createHash4 } from "node:crypto";
+var DEFAULT_LINES = 120;
+var DEFAULT_CHARS = 8e3;
 var size = (value) => JSON.stringify(value).length;
 var tooSmall = { truncated: true, error: "Metadata exceeds maxChars. Increase the budget or narrow the query." };
 function decode3(raw) {
@@ -43990,45 +44011,134 @@ function lineStart(text, line) {
   }
   return offset;
 }
-async function readDeclaration(pipeline, index, locator, maxLines, maxChars) {
-  const find = () => locateSymbol(pipeline.store, locator).filter(
-    (s) => (!locator.file || s.file === locator.file) && (!locator.container || ("." + s.container.toLowerCase()).endsWith("." + locator.container.toLowerCase()))
-  );
-  const matches = find();
-  const symbol2 = matches[0];
-  if (!symbol2 || matches.length > 1) {
-    const candidates = matches.slice(0, 8).map((s) => ({ ...position(s), signature: s.signature }));
-    const result2 = {
-      index,
-      candidates,
-      total: matches.length,
-      truncated: candidates.length < matches.length,
-      error: symbol2 ? "Ambiguous declaration. Specify container, kind or file + line and column." : "No matching declaration in the index."
-    };
-    while (candidates.length && size(result2) > maxChars) {
-      candidates.pop();
-      result2.truncated = true;
-    }
-    return size(result2) <= maxChars ? result2 : tooSmall;
+function matchesContainer2(s, locator) {
+  return !locator.container || ("." + s.container.toLowerCase()).endsWith("." + locator.container.toLowerCase());
+}
+function declarations(store, locator) {
+  const matches = locateSymbol(store, locator).filter((s) => (!locator.file || s.file === locator.file) && matchesContainer2(s, locator));
+  if (!locator.line || !matches.length) return matches;
+  const { file: file2, line, column } = locator;
+  if (!locator.name && !locator.kind && !locator.container) {
+    return matches.filter((s) => !isTypeLike(s) || s.line === line);
   }
+  if (matches.every((s) => s.line === line && (column === void 0 || column === s.column))) return matches;
+  const inner = locateSymbol(store, { file: file2, line, column });
+  return matches.filter((s) => inner.some((i2) => i2.id === s.id) || s.line === line && (column === void 0 || column === s.column));
+}
+function suggestions(store, locator, matches, index, maxChars) {
+  const wanted = locator.name?.toLowerCase();
+  let nearby = matches;
+  if (!matches.length) {
+    if (locator.file) {
+      const file2 = store.fileByPath(locator.file);
+      if (file2?.status === "indexed") nearby = store.symbolsInFile(file2.id);
+    } else if (wanted) nearby = store.symbolsByNameLower(wanted);
+    const penalty = (s) => (wanted && s.name.toLowerCase() !== wanted ? 4 : 0) + (matchesContainer2(s, locator) ? 0 : 2) + (locator.kind && s.kind !== locator.kind ? 1 : 0);
+    const distance = (s) => locator.line ? Math.abs(s.line - locator.line) : 0;
+    nearby.sort((a, b) => penalty(a) - penalty(b) || distance(a) - distance(b) || (locator.column ? Math.abs(a.column - locator.column) - Math.abs(b.column - locator.column) : 0));
+  }
+  const candidates = nearby.slice(0, 8).map((s) => ({ ...position(s), signature: s.signature }));
+  const result = {
+    index,
+    candidates,
+    total: matches.length,
+    truncated: candidates.length < nearby.length,
+    error: matches.length ? "Ambiguous declaration." : "No matching declaration. Check name and position.",
+    hint: nearby.length ? "Check signature. Retry read_symbol with file, line, column, name and kind." : locator.file ? "Check the exact path with search_file and index_status." : "Try search_symbol with a shorter name."
+  };
+  while (candidates.length && size(result) > maxChars) {
+    if (candidates.length === 1) {
+      const { file: file2, line, column, name: name2, kind } = candidates[0];
+      const compact = {
+        ...result,
+        candidates: [{ file: file2, line, column, name: name2, kind }],
+        truncated: true,
+        hint: "Retry read_symbol with the chosen candidate, or raise maxChars for signatures."
+      };
+      if (size(compact) <= maxChars) return compact;
+      result.hint = "Raise maxChars for candidates.";
+    }
+    candidates.pop();
+    result.truncated = true;
+  }
+  return size(result) <= maxChars ? result : tooSmall;
+}
+function typeOutline(store, index, symbol2, reason, maxChars) {
+  const members2 = store.symbolsInFile(symbol2.fileId).filter((s) => s.container === symbol2.qualifiedName && rangeCovers(symbol2, s.line, s.column) && s.endLine <= symbol2.endLine);
+  const methods = members2.filter(isCallable);
+  const rows = methods.length ? methods : members2;
+  const outline = rows.slice(0, 24).map(({ name: name2, kind, line, column, endLine }) => ({ name: name2, kind, line, column, endLine }));
+  const result = {
+    index,
+    symbol: position(symbol2),
+    mode: "outline",
+    reason,
+    truncated: true,
+    outline,
+    total: rows.length,
+    outlineTruncated: rows.length > outline.length,
+    hint: rows.length ? "Use read_symbol with symbol.file and a member's line + column." : "Use search_text scoped to symbol.file."
+  };
+  while (outline.length && size(result) > maxChars) {
+    outline.pop();
+    result.outlineTruncated = true;
+    if (!outline.length) result.hint = "Raise maxChars or use search_symbol to find a method.";
+  }
+  return size(result) <= maxChars ? result : tooSmall;
+}
+function directCalls(store, symbol2, budget) {
+  const tree = callTree(store, symbol2, "outgoing", { depth: 1, maxNodes: 9, maxOutgoingSites: 64 });
+  const targets = tree.root.children.flatMap(({ symbol: target, via }) => target ? [{
+    symbol: target.qualifiedName,
+    kind: target.kind,
+    file: target.file,
+    line: target.line,
+    column: target.column,
+    // All outgoing sites are in the selected declaration's file.
+    via: via.map(({ line, column, kind, confidence }) => ({ line, column, kind, confidence }))
+  }] : []);
+  const reasons = tree.truncated ? ["graphLimit"] : [];
+  const calls = { direction: "outgoing", targets, truncated: tree.truncated, reasons };
+  if (size(calls) > budget) {
+    calls.truncated = true;
+    reasons.push("maxChars");
+    while (targets.length && size(calls) > budget) targets.pop();
+  }
+  return calls;
+}
+async function readDeclaration(pipeline, index, locator, maxLines, maxChars, includeCalls = false) {
+  const find = () => declarations(pipeline.store, locator);
+  const matches = find();
+  const symbol2 = matches.length === 1 ? matches[0] : void 0;
+  const file2 = locator.file ?? symbol2?.file;
+  const stamp = file2 && pipeline.store.fileStamp(file2);
+  if (!file2 || !stamp && !symbol2) return suggestions(pipeline.store, locator, matches, index, maxChars);
   const fail = (error62) => {
     const result2 = { index, error: error62 };
     return size(result2) <= maxChars ? result2 : tooSmall;
   };
-  const stamp = pipeline.store.fileStamp(symbol2.file);
-  if (!stamp?.contentHash || stamp.status !== "indexed" || stamp.id !== symbol2.fileId) {
+  if (!stamp || !stamp.contentHash || stamp.status !== "indexed" || symbol2 && stamp.id !== symbol2.fileId) {
     return fail("Declaration not current. Check index_status and retry after indexing.");
   }
-  const read = await pipeline.readListedFile(symbol2.file);
+  const read = await pipeline.readListedFile(file2);
   if ("skipped" in read) return fail("Cannot read project file (" + read.skipped + ").");
   const text = decode3(read.raw);
   if (text === void 0) return fail("Binary or invalid UTF-8 file.");
   const hash2 = createHash4("sha1").update(read.raw).digest("hex");
-  const current = pipeline.store.fileStamp(symbol2.file);
+  const current = pipeline.store.fileStamp(file2);
   const confirmed = find();
-  if (hash2 !== stamp.contentHash || current?.contentHash !== hash2 || current.status !== "indexed" || confirmed.length !== 1 || confirmed[0]?.id !== symbol2.id || confirmed[0]?.fileId !== symbol2.fileId || JSON.stringify(position(confirmed[0])) !== JSON.stringify(position(symbol2))) {
-    if (hash2 !== stamp.contentHash && current?.contentHash === stamp.contentHash) pipeline.prioritize([symbol2.file], true);
+  const changed = confirmed.length !== matches.length || symbol2 && (confirmed[0]?.id !== symbol2.id || confirmed[0]?.fileId !== symbol2.fileId || JSON.stringify(position(confirmed[0])) !== JSON.stringify(position(symbol2)));
+  if (hash2 !== stamp.contentHash || current?.contentHash !== hash2 || current.status !== "indexed" || current.id !== stamp.id || changed) {
+    if (hash2 !== stamp.contentHash && current?.contentHash === stamp.contentHash) pipeline.prioritize([file2], true);
     return fail("Stale declaration or changed file. Retry after indexing.");
+  }
+  if (!symbol2) return suggestions(pipeline.store, locator, confirmed, index, maxChars);
+  if (locator.line && locator.column) {
+    const offset = lineStart(text, locator.line);
+    const newline = text.indexOf("\n", offset);
+    if (offset < 0 || offset + locator.column - 1 >= (newline < 0 ? text.length : newline)) {
+      return suggestions(pipeline.store, locator, [], index, maxChars);
+    }
   }
   const start2 = lineStart(text, symbol2.line);
   const last = Math.min(symbol2.endLine, symbol2.line + maxLines - 1);
@@ -44036,17 +44146,30 @@ async function readDeclaration(pipeline, index, locator, maxLines, maxChars) {
   const from = start2 + symbol2.column - 1;
   const end = last < symbol2.endLine ? text.indexOf("\n", lastStart) : lastStart + symbol2.endColumn - 1;
   if (start2 < 0 || lastStart < 0 || end <= from || end > text.length) return fail("Invalid declaration range. Check index_status.");
-  const result = {
+  const source = text.slice(from, Math.min(end, from + maxChars)).replace(/\r\n/g, "\n").replace(/\r$/, "");
+  const preview = {
     index,
     symbol: position(symbol2),
     startLine: symbol2.line,
     endLine: last,
-    source: text.slice(from, Math.min(end, from + maxChars)).replace(/\r\n/g, "\n").replace(/\r$/, ""),
+    source,
     truncated: last < symbol2.endLine || end - from > maxChars
   };
+  if (isTypeLike(symbol2) && (preview.truncated || size(preview) > maxChars)) {
+    const reason = last < symbol2.endLine ? "maxLines" : "maxChars";
+    if (symbol2.endLine - symbol2.line + 1 > DEFAULT_LINES) return typeOutline(pipeline.store, index, symbol2, reason, maxChars);
+    const typeEnd = last === symbol2.endLine ? end : lineStart(text, symbol2.endLine) + symbol2.endColumn - 1;
+    if (typeEnd - from > DEFAULT_CHARS || size({ ...preview, source: text.slice(from, typeEnd).replace(/\r\n/g, "\n") }) > DEFAULT_CHARS) {
+      return typeOutline(pipeline.store, index, symbol2, reason, maxChars);
+    }
+  }
+  const result = preview;
+  if (includeCalls && isCallable(symbol2)) {
+    const spare = maxChars - size(preview) - ',"calls":'.length;
+    result.calls = directCalls(pipeline.store, symbol2, Math.max(spare, Math.floor(maxChars / 3)));
+  }
   if (size(result) > maxChars) {
     result.truncated = true;
-    const source = result.source;
     let low = 0;
     let high = source.length;
     while (low < high) {
@@ -44093,7 +44216,7 @@ async function scanText(pipeline, index, include, input2) {
   let scanned = 0;
   let bytes = 0;
   let used = 0;
-  const metadata2 = () => ({ index, scanned, skipped, truncated: reasons.size > 0, reasons: [...reasons] });
+  const metadata2 = () => ({ index, scanned, skipped, ...input2.adjusted && { adjusted: input2.adjusted }, truncated: reasons.size > 0, reasons: [...reasons] });
   const result = () => ({ ...metadata2(), matches });
   scan: for (const file2 of pipeline.listFiles()) {
     if (!include(file2) || extensions?.length && !extensions.some((ext) => file2.toLowerCase().endsWith(ext))) continue;
@@ -44504,19 +44627,38 @@ async function readSymbol(ctx, input2) {
     ctx.pipeline.prioritize([locator.file]);
   }
   const status = await ctx.pipeline.ensureFresh();
-  return readDeclaration(ctx.pipeline, indexSummary(status), locator, clamp(input2.maxLines ?? 120, 1, 400), clamp(input2.maxChars ?? 8e3, 512, 24e3));
+  if (input2.file && ctx.pipeline.isAmbiguousFile(input2.file)) {
+    return { error: "Ambiguous project file. Use search_file and retry read_symbol with an absolute path." };
+  }
+  return readDeclaration(
+    ctx.pipeline,
+    indexSummary(status),
+    locator,
+    clamp(input2.maxLines ?? DEFAULT_LINES, 1, 400),
+    clamp(input2.maxChars ?? DEFAULT_CHARS, 512, 24e3),
+    input2.includeCalls
+  );
 }
 async function searchText(ctx, input2) {
   if (!input2.query.trim() || /[\r\n]/.test(input2.query) || input2.query.length > 256) return { error: "Provide a single-line literal of 1–256 characters." };
   if (input2.paths?.some((path) => !ctx.pipeline.isProjectPath(path))) return { error: "Invalid project path filter." };
+  if (input2.context !== void 0 && !Number.isSafeInteger(input2.context)) return { error: "context must be an integer." };
+  const adjusted = {};
+  const bounded = (key, fallback, min, max) => {
+    const requested = input2[key] ?? fallback;
+    const value = clamp(requested, min, max);
+    if (value !== requested) adjusted[key] = value;
+    return value;
+  };
   const status = await ctx.pipeline.ensureFresh({ maxWaitMs: 0 });
   const prefixes = normalizePrefixes(ctx, input2.paths);
   const index = { ...indexSummary(status), ...status.filesTooLarge ? { filesTooLarge: status.filesTooLarge } : {} };
   return scanText(ctx.pipeline, index, (file2) => withinPrefixes(file2, prefixes), {
     ...input2,
-    maxChars: clamp(input2.maxChars ?? 8e3, 512, 24e3),
-    limit: clamp(input2.limit ?? 30, 1, 200),
-    context: clamp(input2.context ?? 0, 0, 5)
+    maxChars: bounded("maxChars", DEFAULT_CHARS, 512, 24e3),
+    limit: bounded("limit", 30, 1, 200),
+    context: bounded("context", 0, 0, 5),
+    adjusted: Object.keys(adjusted).length ? adjusted : void 0
   });
 }
 async function findReferences(ctx, input2) {
@@ -44560,7 +44702,7 @@ async function analyzeCalls(ctx, input2) {
   const pkgOf = packageLookup(ctx.pipeline.store);
   const { chosen, candidates } = pickSymbol(ctx, locator);
   if (!chosen) return { index: indexSummary(status), error: "No callable declaration matches.", candidates: candidates.map((symbol2) => symbolEntry(symbol2, pkgOf(symbol2.file))) };
-  if (!["function", "method", "constructor"].includes(chosen.kind)) {
+  if (!isCallable(chosen)) {
     return { index: indexSummary(status), error: `analyze_calls needs a function, method or constructor, got ${chosen.kind} '${chosen.qualifiedName}'. Use find_references instead.`, candidates: candidates.map((symbol2) => symbolEntry(symbol2, pkgOf(symbol2.file))) };
   }
   const depth = clamp(input2.depth ?? 2, 1, 5);
@@ -44660,7 +44802,7 @@ function clamp(value, min, max) {
 }
 
 // src/mcp/main.ts
-var VERSION = true ? "0.7.0" : "0.1.0-dev";
+var VERSION = true ? "0.7.1" : "0.1.0-dev";
 async function main() {
   const args2 = process.argv.slice(2);
   if (args2[0] === "hook") {
@@ -44724,11 +44866,12 @@ async function serve() {
     "read_symbol",
     {
       title: "Read Symbol Source",
-      description: "Read one verified declaration by name + optional container or file + 1-based line. Ambiguity returns candidates instead of source. Check truncated and startLine/endLine.",
+      description: "Read one verified declaration by name + optional container or file + 1-based line. Misses and ambiguity suggest candidates. Large types that cannot fit return an outline; retry a method by file + line + column. Check truncated and startLine/endLine.",
       annotations: readOnly,
       inputSchema: {
         ...locator,
         column: external_exports.number().int().positive().optional().describe("1-based column with file + line for declarations on the same line."),
+        includeCalls: external_exports.boolean().optional().describe("Also show up to 8 direct outgoing targets of a method, function or constructor with call sites and confidence. Default false. Static, may miss calls. Check calls.truncated."),
         maxLines: external_exports.number().int().positive().max(400).optional().describe("Maximum source lines, default 120."),
         maxChars
       }
@@ -44746,9 +44889,9 @@ async function serve() {
         paths: external_exports.array(external_exports.string().min(1)).max(100).optional().describe("File or directory prefixes. Relative paths apply to every root."),
         extensions: external_exports.array(external_exports.string().regex(/^\.?[\w-]+(?:\.[\w-]+)*$/)).max(64).optional().describe("File extensions, e.g. ['sql','vue','yml']."),
         caseSensitive: external_exports.boolean().optional().describe("Default false."),
-        limit: external_exports.number().int().positive().max(200).optional().describe("Maximum matching lines, default 30."),
-        context: external_exports.number().int().min(0).max(5).optional().describe("Lines before and after each match, default 0."),
-        maxChars
+        limit: external_exports.number().int().positive().optional().describe("Maximum matching lines, default 30, capped at 200."),
+        context: external_exports.number().int().optional().describe("Lines before and after a hit, default 0. Integers clamped to 0–5. adjusted reports effective limits when changed."),
+        maxChars: external_exports.number().int().min(512).optional().describe("Compact JSON character budget, default 8000, capped at 24000.")
       }
     },
     (input2) => guard((pipeline) => searchText({ pipeline, projectRoot: root }, input2))
@@ -44824,7 +44967,7 @@ async function serve() {
     "analyze_calls",
     {
       title: "Call Hierarchy",
-      description: "Static call hierarchy with file:line and confidence per call site. For workflows start with depth 1, maxNodes 12, then verify the main path with read_symbol. Unresolved calls may be missing.",
+      description: "Static call hierarchy with file:line and confidence per call site. Start with depth 1, maxNodes 12. If you also need method source and direct callees, use read_symbol with includeCalls instead. Unresolved calls may be missing.",
       inputSchema: {
         ...locator,
         direction: external_exports.enum(["incoming", "outgoing"]).describe("incoming: callers. outgoing: callees."),

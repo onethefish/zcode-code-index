@@ -75,6 +75,7 @@ Unrelated section.
 `,
   );
   await write("sql/tasks.sql", "-- tasks\nSELECT '直播审核' FROM tasks\nWHERE active = 1;\n");
+  await write("app/Big.java", "package app;\nclass Big {\n" + "  // padding\n".repeat(120) + "  void go() {}\n}\n");
   await write("app/Flow.java", `package app;
 interface AuditTaskRepository extends IRepository<AuditTask> { void submit(); }
 class Flow {
@@ -168,12 +169,18 @@ try {
   const pluginRoot = join(root, "plugins", "zcode-code-index");
   const builtManifest = JSON.parse(await readFile(join(pluginRoot, ".zcode-plugin", "plugin.json"), "utf8"));
   const agentMarkdown = await readFile(join(pluginRoot, "agents", "code-index-explorer.md"), "utf8").catch(() => "");
+  const agentHeader = agentMarkdown.split(/^---\r?$/m)[1] ?? "";
+  const skillMarkdown = await readFile(join(pluginRoot, "skills", "code-index", "SKILL.md"), "utf8");
   check(
     builtManifest.agents === "agents" &&
       /^---\r?\n[\s\S]*name: code-index-explorer[\s\S]*\r?\n---/.test(agentMarkdown) &&
       agentMarkdown.includes("mcp__plugin_zcode-code-index_code-index__search_symbol"),
     "bundled code-index-explorer subagent ships with the plugin",
   );
+  check(/^maxTurns: 16\r?$/m.test(agentHeader) && /^injectAgentsMd: false\r?$/m.test(agentHeader) && !/^model:/m.test(agentHeader),
+    "bundled agent declares maxTurns 16, no AGENTS.md injection and no model override");
+  check([agentMarkdown, skillMarkdown].every((s) => s.includes("includeCalls") && s.includes("file:line") && s.includes("详细调查")),
+    "bundled agent and skill cover combined reads, evidence and explicit detail requests");
 
   const init = await request("initialize", {
     protocolVersion: "2025-06-18",
@@ -197,6 +204,9 @@ try {
 
   check(names.every((name) => agentMarkdown.includes(`mcp__plugin_zcode-code-index_code-index__${name}`)), "explorer allows every MCP tool");
   check(["read_symbol", "search_text"].every((name) => tools.tools.find((t) => t.name === name)?.annotations?.readOnlyHint), "new tools advertise read-only access");
+  const schema = (name) => tools.tools.find((t) => t.name === name)?.inputSchema.properties;
+  check(schema("read_symbol").includeCalls?.type === "boolean" && schema("search_text").context?.type === "integer" &&
+    !(schema("search_text").context.maximum < 6), "MCP schema advertises includeCalls and accepts context 6");
 
   // Wait for background indexing of the throwaway project.
   let status;
@@ -225,11 +235,29 @@ try {
     "read_symbol resolves by name or position");
   const bounded = await queryTool("read_symbol", { name: "Store", maxLines: 1, maxChars: 512 });
   check(bounded.truncated && bounded.endLine === 3 && JSON.stringify(bounded).length <= 512, "read_symbol honors output limits");
+  const big = await queryTool("read_symbol", { name: "Big", includeCalls: true });
+  check(!big.source && !big.calls && big.mode === "outline" && big.truncated && big.outline[0]?.line === 123,
+    "read_symbol suggests a method in an oversized type");
+  const missing = await queryTool("read_symbol", { file: "app/Flow.java", line: 1, name: "execute" });
+  const candidate = missing.candidates?.[0];
+  check(!missing.source && missing.error && candidate?.file === "app/Flow.java" && candidate.line === 5 && candidate.column === 3,
+    "read_symbol suggests an exact retry on a conflicting name and position");
+  const combined = await queryTool("read_symbol", { file: candidate.file, line: candidate.line, column: candidate.column, includeCalls: true });
+  check(combined.source?.includes("taskRepository.submit()") && combined.calls?.targets?.length === 1 &&
+    combined.calls.targets[0].symbol === "app.AuditTaskRepository.submit" && combined.calls.targets[0].via[0].line === 5 &&
+    combined.calls.targets[0].via[0].confidence === "high" && !method.calls, "read_symbol returns verified source and optional direct calls");
   const sql = await queryTool("search_text", { query: "直播审核", paths: ["sql"], extensions: ["sql"], context: 1 });
   check(sql.matches?.length === 1 && sql.matches[0].line === 2 && sql.matches[0].before[0] === "-- tasks" &&
     sql.matches[0].after[0].includes("active"), "search_text finds SQL with context");
   const limited = await queryTool("search_text", { query: "beta", limit: 1, maxChars: 512 });
   check(limited.truncated && limited.matches.length === 1 && JSON.stringify(limited).length <= 512, "search_text honors match and JSON limits");
+  const clamped = await queryTool("search_text", { query: "直播审核", paths: ["sql"], context: 6, limit: 201, maxChars: 25000 });
+  check(clamped.adjusted?.context === 5 && clamped.adjusted.limit === 200 && clamped.adjusted.maxChars === 24000 &&
+    clamped.matches?.[0]?.line === 2, "search_text clamps context 6 and oversized budgets at the MCP boundary");
+  for (const args of [{ context: 1.5 }, { context: "6" }, { limit: 0 }, { maxChars: 1 }, { extensions: ["../"] }]) {
+    const invalid = await request("tools/call", { name: "search_text", arguments: { query: "beta", ...args } });
+    check(invalid.isError === true, `search_text still rejects ${JSON.stringify(args)}`);
+  }
   const cap = await queryTool("analyze_calls", { name: "alpha", direction: "incoming", maxNodes: 1 });
   check(cap.truncated && cap.nodes === 1 && !cap.tree.children, "analyze_calls counts the root and caps file-level callers");
   const flow = await queryTool("analyze_calls", { name: "execute", container: "Flow", direction: "outgoing", depth: 1 });

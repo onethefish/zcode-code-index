@@ -104,11 +104,12 @@ async function serve(): Promise<void> {
     {
       title: "Read Symbol Source",
       description:
-        "Read one verified declaration by name + optional container or file + 1-based line. Ambiguity returns candidates instead of source. Check truncated and startLine/endLine.",
+        "Read one verified declaration by name + optional container or file + 1-based line. Misses and ambiguity suggest candidates. Large types that cannot fit return an outline; retry a method by file + line + column. Check truncated and startLine/endLine.",
       annotations: readOnly,
       inputSchema: {
         ...locator,
         column: z.number().int().positive().optional().describe("1-based column with file + line for declarations on the same line."),
+        includeCalls: z.boolean().optional().describe("Also show up to 8 direct outgoing targets of a method, function or constructor with call sites and confidence. Default false. Static, may miss calls. Check calls.truncated."),
         maxLines: z.number().int().positive().max(400).optional().describe("Maximum source lines, default 120."),
         maxChars,
       },
@@ -128,9 +129,9 @@ async function serve(): Promise<void> {
         paths: z.array(z.string().min(1)).max(100).optional().describe("File or directory prefixes. Relative paths apply to every root."),
         extensions: z.array(z.string().regex(/^\.?[\w-]+(?:\.[\w-]+)*$/)).max(64).optional().describe("File extensions, e.g. ['sql','vue','yml']."),
         caseSensitive: z.boolean().optional().describe("Default false."),
-        limit: z.number().int().positive().max(200).optional().describe("Maximum matching lines, default 30."),
-        context: z.number().int().min(0).max(5).optional().describe("Lines before and after each match, default 0."),
-        maxChars,
+        limit: z.number().int().positive().optional().describe("Maximum matching lines, default 30, capped at 200."),
+        context: z.number().int().optional().describe("Lines before and after a hit, default 0. Integers clamped to 0–5. adjusted reports effective limits when changed."),
+        maxChars: z.number().int().min(512).optional().describe("Compact JSON character budget, default 8000, capped at 24000."),
       },
     },
     (input) => guard((pipeline) => searchText({ pipeline, projectRoot: root }, input)),
@@ -221,7 +222,7 @@ async function serve(): Promise<void> {
     {
       title: "Call Hierarchy",
       description:
-        "Static call hierarchy with file:line and confidence per call site. For workflows start with depth 1, maxNodes 12, then verify the main path with read_symbol. Unresolved calls may be missing.",
+        "Static call hierarchy with file:line and confidence per call site. Start with depth 1, maxNodes 12. If you also need method source and direct callees, use read_symbol with includeCalls instead. Unresolved calls may be missing.",
       inputSchema: {
         ...locator,
         direction: z.enum(["incoming", "outgoing"]).describe("incoming: callers. outgoing: callees."),

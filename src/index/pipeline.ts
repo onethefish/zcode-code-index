@@ -215,6 +215,11 @@ export class IndexPipeline {
     return [...this.listed].sort();
   }
 
+  /** A bare relative path can name different files in different source roots. */
+  isAmbiguousFile(input: string): boolean {
+    return this.multiRoot && this.expandPathPrefixes([input]).filter((file) => this.listed.has(file)).length > 1;
+  }
+
   /** Stored keys from the most recent scan only, including unindexed text formats. */
   async readListedFile(stored: string, remainingBytes = this.maxFileSizeBytes): Promise<SourceRead> {
     if (this.closed) throw new Error("Project index closed during source query.");

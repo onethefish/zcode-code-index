@@ -584,6 +584,15 @@ export class IndexStore {
     );
   }
 
+  /** Filter before limiting: overloads may share both a qualified name and a line. */
+  outgoingCallSites(symbol: SymbolRow, limit = -1): RefRow[] {
+    return this.mapRefs(this.db.prepare(
+      `${REF_SELECT} WHERE r.file_id = ? AND r.container = ? AND r.kind IN ('call', 'new')
+        AND (r.line, r.col) >= (?, ?) AND (r.line, r.col) < (?, ?)
+        ORDER BY r.line, r.col LIMIT ?`,
+    ).all(symbol.fileId, symbol.qualifiedName, symbol.line, symbol.column, symbol.endLine, symbol.endColumn, limit));
+  }
+
   refsInFile(fileId: number): RefRow[] {
     return this.mapRefs(this.db.prepare(`${REF_SELECT} WHERE r.file_id = ? ORDER BY r.line, r.col`).all(fileId));
   }

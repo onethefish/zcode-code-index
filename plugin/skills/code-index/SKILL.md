@@ -7,19 +7,19 @@ license: MIT
 
 # 工作区代码索引
 
-索引随项目启用。先复用对话中的证据，只查询回答问题尚缺的部分。遇到 `disabled: true` 或 `state: "disabled"` 时停止调用索引工具，改用常规搜索和按行读取。
+先复用已有证据。每次只补一个会影响判断的缺口，足以回答就停。索引返回 disabled 时停止索引查询，使用限定范围的常规只读工具。
 
 ## 选择最短路径
 
-- **单点问题**用 `search_symbol` 查声明或 `get_symbol_at` 查位置。有名称和容器或准确的文件与行号时，直接用 `read_symbol` 读目标方法。重名先核对候选和签名，必要时加 kind。确认位置后无需通读所在文件。
-- **业务流程**先定位入口。只有业务词时用 `search_text` 查路由、配置、SQL 或界面文案。优先浅查 `analyze_calls`（outgoing，depth 1，maxNodes 12），核实关键条件、状态变化、最终结果。找上游用 incoming，找引用、实现和继承用 `find_references`。只在主链缺失、证据冲突或明确要求的分支继续展开。静态推断有误差，尤其要核对 medium / low、同名方法和异步边界。
-- **未知结构**用 `search_file` 按 glob 找文件，`get_file_structure` 优先 detail=minimal 和 kinds=["method"]。复用现有大纲和片段。长方法先用路径限定的 `search_text` 找关键行，再用 Read 的 offset/limit 小范围核实。避免重复读取和连续切片通读。
-- **文档**用 `search_docs` 查 Markdown / MDX / 纯文本章节，多词默认先全部匹配再放宽，严格匹配用 mode=all。需要标题树再查文件大纲。
+- **定位**　文件名用 `search_file`，声明用 `search_symbol`，位置解析用 `get_symbol_at`，引用、实现和继承用 `find_references`。只问位置时给出位置即可。
+- **关键方法**　直接 `read_symbol`，同时需要下游就加 `includeCalls: true`。用 name + container 或准确的 file + line。不要用 line=1 试读文件。定位失败时核对候选签名，按其 file、line、column、name、kind 重试。大类返回大纲时直接选方法，缺结构时才查 `get_file_structure`（detail=minimal，kinds=["method","constructor"]）。
+- **业务流程**　只有业务词时用 `search_text` 查路由、配置、SQL 或界面文案，context 取 0–5。只需调用关系或缺上游时用 `analyze_calls`（outgoing 或 incoming，depth 1，maxNodes 12）。不重查已有的直接调用。按需核对 medium / low、接口分派和异步边界。核实入口、关键判断、状态变化和结果后结束，仅追查影响结论的缺口、冲突或明确要求的分支。
+- **文档**　用 `search_docs` 查 Markdown / MDX / 纯文本章节，多词默认先全部匹配再放宽，严格匹配用 mode=all。需要标题树再查文件大纲。
 
-多源项目可直接传结果中的绝对路径，paths 支持相对路径或唯一源文件夹名前缀。命中过多用 paths、extensions、kind 或更具体的关键词缩小范围。留意 truncated、index.partial 和 index.stale，必要时查 `index_status`。未命中不能证明不存在。
+沿用多源项目返回的绝对路径。命中过多用 paths、extensions、kind 或具体词收窄。长方法先限定路径搜索关键条件，再用 Read 的 offset/limit 核实小段。复用大纲和片段，避免重复搜索、连续切片通读或再用 Bash 复查。工具不可用或覆盖不足时，按需用 Grep / Glob / Read，仍有缺口才用限范围、限输出的只读 Bash。结合 truncated、calls.truncated、index.partial 和 index.stale 判断覆盖范围，必要时查 `index_status`。未命中不能证明不存在。
 
 ## 主会话与委派
 
-简单问题就地回答。确需委派时尊重用户选定的角色，只交给它一个明确的缺口，附已有证据、相关路径和行范围、要核实的判断与停止条件。不要让多个任务重查同一链路。可选只读角色 `zcode-code-index:code-index-explorer` 可直接查索引。内置 Explore 无索引工具，给它具体位置即可。hooks 自动补充简短指引。
+简单问题就地回答。确需委派时保留用户指定的角色，附已知证据、文件行范围、待核实问题与停止条件，避免多方重查同一链路。可选只读角色 `zcode-code-index:code-index-explorer` 可直接查索引。给内置 Explore 提供具体位置。
 
-证据足够即停。结论先行，按主链列出已核实的事实及 `file:line`，单列未确认项。不要复述工具输出或粘贴大段源码。
+默认请子智能体简短返回结论、关键主链与精确的 `file:line`，仅列影响判断的未确认项。省略搜索过程和大段源码。明确要求详细调查时按要求展开。

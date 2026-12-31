@@ -31,8 +31,8 @@ const FLOW_PROMPT_TRIGGERS =
   /(?:执行|处理|业务|调用|审核|审批|运行)(?:的)?(?:流程|链路)|(?:梳理|分析|追踪|解释|看看|了解)[^。！？\n]{1,60}(?:链路|流程)|[\p{L}\d]{2}(?:如何|怎么|怎样)(?:执行|处理|流转|运行)(?:的|起来|[?？。！]|$)|\b(?:execution flow|trace the flow|call path)\b/iu;
 
 const TOOL_POINTER =
-  "Use search_symbol for definitions, shallow analyze_calls for flows, read_symbol for key methods, search_text for literals and search_docs for docs. " +
-  "If delegating, pass concrete paths and line ranges, known evidence and one open question. code-index-explorer is optional. Explore child sessions cannot call code-index tools.";
+  "Reuse evidence. Try search_symbol, search_file, search_text or search_docs before shell searches. Use read_symbol with includeCalls for a method and its callees. " +
+  "If delegating, pass concrete paths and line ranges and one gap. code-index-explorer is optional. Explore child sessions cannot call code-index tools.";
 
 /** The plugin's own read-only exploration subagent: bare alias and canonical plugin-qualified name. */
 export const INDEX_EXPLORER_AGENT_NAME = "code-index-explorer";
@@ -66,7 +66,7 @@ const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 export const SUBAGENT_GUIDANCE_MARKER = "[code-index subagent guidance]";
 export const SUBAGENT_INDEX_GUIDANCE = [
   SUBAGENT_GUIDANCE_MARKER,
-  "For code questions, reuse evidence. If available, try search_symbol, shallow analyze_calls or find_references, then read_symbol only for key methods. Use search_text for literals, search_docs for docs. Stop on disabled. Cite file:line and gaps.",
+  "For code lookup, reuse evidence. Try search_symbol, search_file, search_text, search_docs or read_symbol with includeCalls if available. Skip disabled tools. Stop when answered. Default to a brief conclusion, file:line and material gaps.",
 ].join(" ");
 
 export const EXPLORE_GUIDANCE_MARKER = "[code-index explore guidance]";
@@ -77,7 +77,7 @@ export const EXPLORE_GUIDANCE_MARKER = "[code-index explore guidance]";
  */
 export const EXPLORE_GUIDANCE = [
   EXPLORE_GUIDANCE_MARKER,
-  "Reuse the supplied evidence. Read only the line ranges needed for the main path. Avoid consecutive slices and long command output. Report file:line and gaps.",
+  "Reuse supplied evidence. Read only the line ranges needed for the main path. Avoid repeated searches and consecutive slices. Stop when answered. Default to a brief conclusion, file:line and material gaps.",
 ].join(" ");
 
 interface ToolWatchState {
@@ -242,12 +242,12 @@ function promptContext(project: ResolvedProject, dataDir: string, symbols: boole
   const parts = ["[code-index]"];
   if (!indexReady(project, dataDir)) parts.push("Index building, check partial results.");
   if (flow) {
-    parts.push("Reuse evidence. Locate the entry with search_symbol or search_text, trace the main path with analyze_calls (outgoing, depth 1, maxNodes 12). Verify key methods with read_symbol. Cite file:line and gaps.");
+    parts.push("Reuse evidence. Find entry via search_symbol or search_text. For edges alone use analyze_calls (depth 1, maxNodes 12). For source + callees use read_symbol with includeCalls. Stop once the main path answers the question. Cite file:line.");
   } else if (symbols) {
-    parts.push("Use search_symbol for definitions, find_references for usages, shallow analyze_calls for calls. Verify with read_symbol.");
+    parts.push("Try search_symbol for definitions, find_references for usages, shallow analyze_calls for calls or read_symbol with includeCalls for source + callees. Stop when answered.");
   }
   if (docs) parts.push("Use search_docs for sections and lines.");
-  parts.push("If delegating, share evidence and scope only the missing step.");
+  parts.push("If delegating, share evidence and one gap.");
   return parts.join(" ");
 }
 
@@ -354,7 +354,7 @@ function broadReminder(broad: BroadTool, phase: "pre" | "post", largeResult: boo
   const when = indexCalls ? "since your last index query" : "before an index query";
   const note = broad.kind === "explore" ? " Explore child sessions cannot call code-index tools. Pass known ranges." : "";
   const action = phase === "post" && largeResult ? " touched many files" : "";
-  return `[code-index] A broad ${what}${action} ${when}. Try search_symbol, find_references, shallow analyze_calls, read_symbol, search_text or search_docs as relevant.${note}`;
+  return `[code-index] A broad ${what}${action} ${when}. Reuse results. Fill gaps with search_symbol, find_references, read_symbol, search_file, search_text or search_docs.${note}`;
 }
 
 function readSessionId(payload: Record<string, unknown>, env: NodeJS.ProcessEnv, cwd: string): string {

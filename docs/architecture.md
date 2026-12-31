@@ -107,7 +107,7 @@ indexing (runIndexing)
 | `imports` | file_id → module、items | (file_id, module) |
 | `doc_sections` | 文档章节：title/title_lower、path/path_lower（标题面包屑）、level、line、end_line、content_start_line、content/content_lower | (file_id, line) |
 
-0.7.0 使用 `INDEX_VERSION = "3"`。版本变化时自动重建项目索引。来自同一模块的多条 import 在写入前合并。
+0.7.1 沿用 0.7.0 的 `INDEX_VERSION = "3"`。索引格式版本变化时自动重建项目索引。来自同一模块的多条 import 在写入前合并。
 
 ## 引用解析（查询时）
 
@@ -124,14 +124,17 @@ Java 方法调用优先按声明查找。在字段所属文件解析类型，检
 ## 声明读取和文本检索
 
 - 流水线固定源目录的真实路径，并缓存最近一次扫描的文件键。两个工具与索引 worker 共用 `source-file.ts`，在读取前核对根目录、真实路径、文件种类、大小、打开后文件身份，按预检长度读取并复查时间戳。项目内重定向的链接也跳过。
-- `read_symbol` 只在声明唯一且文件状态为 indexed 时尝试读取。用原始字节校验已有内容哈希，异步读取后再检查符号与文件记录。发现不一致时不给源码，必要时触发重新索引。行列与解析器一样从 1 开始，列按 UTF-16 计，结束列不包含在内。
-- `search_text` 在同一份清单上先做路径与扩展名过滤，再直接扫描 UTF-8 文件。按行取首个字面量命中，长行在命中周围保留片段。达到结果、字符、扫描文件数或字节上限后停止，返回截断原因。两项工具都按实际紧凑 JSON 长度控制返回预算。
+- `read_symbol` 严格匹配文件路径和容器后缀。同一相对路径出现在多个源根时要求明确路径。无文件且声明不唯一时只给索引候选。指定文件或匹配到唯一声明后，检查文件状态、原始字节哈希，并在异步读取后复查文件和符号。发现不一致时拒绝返回源码或大纲，必要时触发重新索引。行列从 1 开始，列按 UTF-16 计，结束列不包含在内。
+- 声明定位与候选建议分开。仅按位置读取时选择最内层声明，落在类型内的成员间隙时给候选。名称或种类不能将方法内的位置改指到外层类型。无匹配时先按名称、容器和种类排序，再比较行列距离。建议不参与自动选择。
+- 声明可完整返回时保留源码。超出默认读取预算且本次无法读全的类型改给直接可调用成员的行列大纲。容器和源码范围共同限定成员，排除嵌套类型的方法和同文件的其他类型。缺少可调用成员时退到其他直接成员。
+- `includeCalls` 在确认函数、方法或构造器后调用同一个 `callTree`。SQLite 按文件、限定名、起止行列和引用种类筛选下游调用点，多取一个判断是否超过 64 个。深度 1，节点上限 9（包括根），每个调用点最多保留 2 个候选。结果省略重复的调用方路径。调用关系可使用源码之外的剩余空间，长方法为调用关系预留约三分之一总预算。最外层 `truncated` 标注源码，`calls.truncated` 单独标注关系。下游是静态索引中的候选，未逐个打开目标文件验证。
+- `search_text` 在 MCP 入口校验整数类型、最小结果数及最小字符预算。工具层按合法区间限幅后再扫描，调整值计入返回预算。按清单做路径和扩展名过滤后，直接扫描 UTF-8 文件。按行取首个字面量命中，长行在命中周围保留片段。达到结果、字符、扫描文件数或字节上限后停止，返回截断原因。两项工具都按实际紧凑 JSON 长度控制返回预算。
 
 ## 主动使用层
 
 - `.mcp.json` 中 `alwaysLoad: true`：工具不进入 ToolSearch 延迟加载。
-- 插件可选只读角色 `zcode-code-index:code-index-explorer` 可直接用 10 个索引工具。保留父模型、`injectAgentsMd: false` 和 `maxTurns: 16`。指引要求复用已有证据、限制范围、按主链核实和引用行号。
-- skill 与 `SessionStart` 说明工具选择和委派范围，保留用户选择的角色。`UserPromptSubmit` 识别符号、文档和业务流程问题，流程建议先用 `analyze_calls` 浅查再用 `read_symbol` 核实。
+- 插件可选只读角色 `zcode-code-index:code-index-explorer` 可直接用 10 个索引工具。保留父模型、`injectAgentsMd: false` 和 `maxTurns: 16`。构建脚本原样复制角色定义，冒烟测试检查打包后的头部字段。按 [ZCode 字段说明](https://zcode.z.ai/cn/docs/subagents) 与 [子智能体设计](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/design/v2/tool/07-subagent.md)，轮数针对一次子智能体调用的内部查询循环。宿主的 `turnId` 是会话事件标识。一个标识下可观察到多次模型请求，工具调用数也不能推出内部循环计数。插件不计数也不中断宿主循环，具体宿主版本如何执行该配置未验证。
+- skill 与 `SessionStart` 说明工具选择和委派范围，保留用户选择的角色。`UserPromptSubmit` 识别符号、文档和业务流程问题。关键方法和直接下游可一次读取，只需关系或缺上游才浅查 `analyze_calls`。复用大纲、路径和搜索结果，主链足以回答便停止。子报告默认简短给出结论、带行号的关键证据和重要缺口，详细程度服从用户要求。
 - `PreToolUse`（matcher `Grep|Glob|Explore|Agent|Task|mcp__.*code-index.*`）：
   - 任一个 code-index MCP 工具调用，或派发 `code-index-explorer` 子智能体（裸名 / 规范名）→ 重置本会话连续未使用索引计数与提醒标记（派发专用探索子智能体视为使用过索引，且不改写其提示）；
   - `Agent` / `Task` 派发 → 对其他子代理通过 `updatedInput` 在 `prompt` 末尾追加固定指引（`[code-index subagent guidance]` 标记，已有不重复；Explore 追加读取纪律 `[code-index explore guidance]`），子代理不依赖自身 hook 即可看到指引；该 hook 同时注册在工具事件上，子代理会话中的工具调用（宿主同样触发插件 hook 时）沿用同一套提醒与统计；

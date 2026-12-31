@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { IndexPipeline } from "../../src/index/pipeline.js";
-import { analyzeCalls, findReferences, getFileStructure, getSymbolAt, type ToolContext } from "../../src/mcp/tools.js";
+import { analyzeCalls, findReferences, getFileStructure, getSymbolAt, readSymbol, type ToolContext } from "../../src/mcp/tools.js";
 
 interface Tree {
   symbol?: string;
@@ -117,6 +117,25 @@ class Flow extends Parent {
     const result = await calls("many");
     expect(result).toMatchObject({ nodes: 2, truncated: true });
     expect(result.tree.children?.[0]?.via).toHaveLength(3);
+    expect(await readSymbol(ctx, { name: "many", includeCalls: true })).toMatchObject({
+      truncated: false, calls: { truncated: true, reasons: ["graphLimit"], targets: [{ symbol: "leaf", via: [{ line: 5 }, { line: 5 }, { line: 5 }] }] },
+    });
+  });
+
+  it("uses the same Java receiver and confidence rules for inline calls, including ambiguous and unresolved calls", async () => {
+    expect(await readSymbol(ctx, { name: "run", includeCalls: true })).toMatchObject({
+      calls: { truncated: false, targets: [
+        { symbol: "repo.AuditTaskRepository.submit", via: [{ line: 11, confidence: "high" }, { line: 12, confidence: "high" }] },
+        { symbol: "base.Shared.getById", via: [{ line: 13, confidence: "medium" }] },
+        { symbol: "audit.Parent.start", via: [{ line: 14, confidence: "medium" }] },
+      ] },
+    });
+    expect(await readSymbol(ctx, { name: "ambiguous", includeCalls: true })).toMatchObject({
+      calls: { targets: [{ via: [{ confidence: "low" }] }, { via: [{ confidence: "low" }] }] },
+    });
+    expect(await readSymbol(ctx, { name: "external", includeCalls: true })).toMatchObject({
+      calls: { targets: [], truncated: false },
+    });
   });
 
   it("resolves fields and inherited methods in the declaring package and preserves each site's confidence", async () => {

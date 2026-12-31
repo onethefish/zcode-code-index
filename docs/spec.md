@@ -23,12 +23,16 @@ ZCode 自带的代码与文档索引能力：对 ZCode 项目（可包含多个�
 MCP server `code-index`（stdio，Node ≥ 24），工具：
 
 - `search_symbol(query, mode?, kind?, paths?, limit?)` → `symbols[{name, kind, container?, file, line, endLine?, signature, doc?}], total, truncated, index`（`container` 去掉文件包名前缀，可直接回传给 `container` 入参——按后缀匹配；`limit` 默认 30，序列化超过约 12k 字符时截掉尾部并在 `hint` 提示）
-- `read_symbol(name?, container?, file?, line?, column?, kind?, maxLines?, maxChars?)` → `symbol, startLine, endLine, source, truncated`。提供名称或文件与行号。歧义返回候选，无匹配、范围非法、索引或哈希不符时不返回源码。默认最多 120 行，上限 400 行。
-- `search_text(query, paths?, extensions?, caseSensitive?, limit?, context?, maxChars?)` → `matches[{file, line, column, text, before?, after?, clipped?}], scanned, skipped, truncated, reasons`。单行字面量默认不区分大小写，每行一次，默认 30 行，上限 200 行。上下文各 0–5 行。按清单筛选后最多扫描 5000 个文件或 64 MiB。两项工具的返回 JSON 字符预算默认 8000，可设 512–24000。
+- `read_symbol(name?, container?, file?, line?, column?, kind?, maxLines?, maxChars?, includeCalls?)` 接受声明名称或文件与行号。行列从 1 开始。范围非法、路径冲突、索引或哈希不符时不返回源码。
+  - 源码结果含 `symbol, startLine, endLine, source, truncated`。默认最多 120 行，上限 400 行。精确方法和小类型支持部分预览，能完整容纳的类型仍返回全文。
+  - 类型超过默认行数或字符预算且本次无法完整返回时，给 `mode: "outline", symbol, reason, truncated: true, outline[{name, kind, line, column, endLine}], total, outlineTruncated, hint`。优先直接可调用成员，无可调用成员时列其他直接成员。上限 24 项，按 `symbol.file` 和成员行列读取。
+  - 定位歧义或未命中给 `error, candidates, total, truncated, hint`。`total` 只计原条件匹配数。至多 8 项，歧义时给匹配项，未命中时建议同名或附近声明。有文件约束时不跨文件。按候选的 file、line、column、name 和 kind 消歧，预算允许时附签名。
+  - `includeCalls` 默认为 false。开启时函数、方法和构造器附 `calls{direction: "outgoing", targets[{symbol, kind, file, line, column, via[{line, column, kind, confidence}]}], truncated, reasons}`。按完整声明解析最多 64 个调用点、8 个直接下游、每个目标 3 个调用点。调用点属于当前源码文件。图或字符限制分别记为 `graphLimit`、`maxChars`。源码和调用关系共用返回预算，截断分别标记。
+- `search_text(query, paths?, extensions?, caseSensitive?, limit?, context?, maxChars?)` → `matches[{file, line, column, text, before?, after?, clipped?}], scanned, skipped, truncated, reasons, adjusted?`。单行字面量默认不区分大小写，每行一次，默认 30 行。整数 context 限幅至 0–5，正整数 limit 封顶 200，maxChars 最小 512、封顶 24000。调整时返回生效值，例如 `context: 6` 得到 `adjusted: {"context":5}`。按清单筛选后最多扫描 5000 个文件或 64 MiB。两项工具的紧凑 JSON 字符预算默认 8000，包含转义和元数据。
 - `get_file_structure(file, detail?, kinds?)`（默认 full，minimal 省略签名和文档并始终给出 endLine，kinds 过滤保留祖先，文档不受影响） → `outline[]`（源码：嵌套 `{kind, name, line, endLine?, signature, doc?, children?}`，叶子不带空 `children`、单行声明不带 `endLine`；文档：`kind: "document"`, `outline[]` 为嵌套标题 `{name, level, line, endLine, children?}`）
 - `get_symbol_at(file, line, column)` → `symbol, enclosing, resolved.resolutions[{symbol, confidence}]`（`symbol` 为完整形式，含 `qualifiedName`）
 - `find_references(name?, container?, file?, line?, kind?)` → `references[{file, line, kind, receiver?, in, confidence}], files, filesList, typeMentions, otherDeclarations`
-- `analyze_calls(name?, container?, file?, line?, direction, depth?, maxNodes?)` → `nodes, truncated, tree{symbol, file, line, children[{symbol|fileLevel, via[{file, line, kind, receiver?, confidence}]}]}`。根、文件级和递归叶均计入预算，节点上限 1000，默认 200。
+- `analyze_calls(name?, container?, file?, line?, direction, depth?, maxNodes?)` → `nodes, truncated, tree{symbol, file, line, children[{symbol|fileLevel, via[{file, line, column, kind, receiver?, confidence}]}]}`。根、文件级和递归叶均计入预算，节点上限 1000，默认 200。
 - `search_docs(query, paths?, limit?, mode?)` → `matches[{file, headingPath, level, line, endLine, lines["line: text"], matchedTerms?}], total, truncated, relaxed?, partialMatches?, index`；query 空白分词默认 AND（每个词需出现在同一章节的标题、标题路径或正文中），双引号/中文引号内为短语，不区分大小写、支持中文子串；每节最多 3 行命中、每行截到 160 字符；`paths` 在 SQL 中下推过滤；`mode: "auto"`（默认）在全部词无命中时放宽为任一词命中、按匹配词数与相关度排序并附带 `matchedTerms`/`relaxed: true`/`hint`，`mode: "all"` 严格 AND 但无全匹配时附带最好的几条 `partialMatches`（免得再跑一轮），`mode: "any"` 直接部分匹配；排序对出现次数封顶并降低隐藏目录权重
 - `search_file(pattern, paths?, limit?)` → `folders[{dir, files[]}]`（按目录分组，完整路径 = `dir` + `/` + 文件名；超过 `limit` 时带 `hint`）
 - `index_status()` → `state, filesIndexed, filesPending, filesFailed, symbols, references, docSections, indexing, partial, stale, projectRoot, roots`
@@ -49,12 +53,13 @@ hook 子命令：`mcp-server.mjs hook session-start|prompt|pre-tool|post-tool`�
 | worker 退出后重启且不丢排队任务 | `tests/index/pool.test.ts` |
 | 同名消歧、import 可见性解析、调用树、位置查询、glob 文件搜索、文档关键词检索与文档大纲 | `tests/mcp/tools.test.ts` |
 | Java 声明类型、继承、同名误报、递归与文件级调用预算、最小大纲 | `tests/query/calls.test.ts` |
-| 两项只读工具的消歧、内容哈希、定位、链接、忽略、字节与返回字符边界、多根路径 | `tests/mcp/source.test.ts`、`tests/index/multi-root.test.ts` |
+| 大型类型保护、显式预算、附近候选、同一行重载、直接调用的节点和字符预算、哈希失效 | `tests/mcp/declaration.test.ts`、`tests/query/calls.test.ts` |
+| 文本搜索限幅、路径边界、链接、忽略、字节与返回字符边界、多源路径冲突 | `tests/mcp/source.test.ts`、`tests/index/multi-root.test.ts` |
 | 文档提取：Markdown 标题切分/嵌套路径/围栏代码块忽略/CRLF、纯文本章节、增量与删除级联 | `tests/extract/documents.test.ts`、`tests/index/pipeline.test.ts` |
 | 项目开关默认开启 / 持久化 / 损坏恢复；项目登记表容错 | `tests/config/settings.test.ts` |
 | 管理服务：列出项目、更新进度、开关、删除；运行时惰性开关、停用释放锁、延迟删除、closed 状态 hook | `tests/admin/service.test.ts`、`tests/mcp/runtime.test.ts` |
 | 子代理派发指引追加；`code-index-explorer` 派发不追加指引且计为索引使用；连续大范围 Grep/Glob/Explore 未用索引只提醒一次并在使用索引后重置；PostToolUse 大结果提醒；单文件/未索引目录不计数；禁用项目静默 | `tests/mcp/hooks.test.ts` |
-| 构建产物包含 `agents/code-index-explorer.md` 且 manifest 声明 `agents`；会话上下文说明 `code-index-explorer` 可选；其派发提示保持不变 | `npm run smoke` |
+| 构建产物包含角色、技能和 `maxTurns: 16` 声明，角色可选且派发提示不变。验证 MCP 的 `includeCalls`、候选重试、大类大纲、`context: 6` 及非法输入。只检查打包配置，不验证宿主的循环计数 | `npm run smoke` |
 | 多源文件夹项目：ZCode 项目库读取/主源优先匹配；流水线绝对路径存储、跨源查询、`paths`/标签过滤、次级源触碰重建；运行时全源索引与项目级开关 | `tests/projects/zcode-projects.test.ts`、`tests/index/multi-root.test.ts`、`tests/mcp/runtime.test.ts` |
 | 构建产物：禁用项目时工具返回 `state: "disabled"`、hook 静默；重新启用后恢复；扩展面板列出/更新/开关/删除多源文件夹项目并联动活跃 MCP 进程清理 | `npm run smoke` |
 | 真实仓库冷启动与查询延迟 | `npm run bench -- <projectDir>`（ZCode 仓库：9,556 文件冷启动 15 s，查询 10–35 ms，0 失败） |

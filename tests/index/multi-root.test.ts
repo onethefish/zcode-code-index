@@ -129,4 +129,15 @@ describe("multi-root IndexPipeline and tools", () => {
     expect(outline.outline.map((node) => node.name)).toEqual(["betaRenamed"]);
     expect(await pipeline.waitUntilComplete(30_000)).toBe(true);
   });
+
+  it("requires a specific root before reading duplicate relative paths", async () => {
+    await write(rootA, "src/same.ts", "export function same() { return 1; }");
+    await write(rootB, "src/same.ts", "export function same() { return 2; }");
+    const ambiguous = await readSymbol(ctx, { file: "src/same.ts", line: 1, includeCalls: true });
+    expect(ambiguous).toMatchObject({ error: expect.stringMatching(/ambiguous.*absolute/i) });
+    expect(ambiguous).not.toHaveProperty("source");
+    expect(ambiguous).not.toHaveProperty("calls");
+    expect(await readSymbol(ctx, { file: join(rootA, "src/same.ts"), line: 1 })).toMatchObject({ source: expect.stringContaining("return 1") });
+    expect(await readSymbol(ctx, { file: `${basename(rootB)}/src/same.ts`, line: 1 })).toMatchObject({ source: expect.stringContaining("return 2") });
+  });
 });

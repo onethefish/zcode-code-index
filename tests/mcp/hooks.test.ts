@@ -75,6 +75,9 @@ describe("PreToolUse / PostToolUse hooks", () => {
     expect(updated.prompt).toContain(SUBAGENT_GUIDANCE_MARKER);
     expect(updated.prompt).toContain("search_symbol");
     expect(updated.prompt).toContain("search_docs");
+    expect(updated.prompt).toContain("includeCalls");
+    expect(updated.prompt).toContain("Stop when answered");
+    expect(updated.prompt).toContain("brief conclusion");
 
     // A prompt that already carries the marker is left alone.
     const again = await hook("pre-tool", {
@@ -198,6 +201,7 @@ describe("PreToolUse / PostToolUse hooks", () => {
     expect(prompt).toMatch(/^Find alpha\./);
     expect(prompt).toContain(EXPLORE_GUIDANCE_MARKER);
     expect(prompt).toContain("Read only the line ranges");
+    expect(prompt).toContain("Stop when answered");
     // Explore has no code-index tools, so it must not be told to use them.
     expect(prompt).not.toContain(SUBAGENT_GUIDANCE_MARKER);
     expect(prompt).not.toContain("search_symbol");
@@ -294,6 +298,8 @@ describe("PreToolUse / PostToolUse hooks", () => {
     expect(context).toContain("Explore child sessions cannot call code-index tools");
     expect(context).toContain("pass concrete paths and line ranges");
     expect(context).toContain("code-index-explorer is optional");
+    expect(context).toContain("search_file");
+    expect(context).toContain("search_text");
   });
 
   it.each(["请帮我看看 直播 审核是如何执行的。", "直播审核执行流程", "帮我梳理直播审核的链路", "订单是怎么处理的？"])(
@@ -303,6 +309,8 @@ describe("PreToolUse / PostToolUse hooks", () => {
       expect(context).toContain("analyze_calls");
       expect(context).toContain("depth 1");
       expect(context).toContain("read_symbol");
+      expect(context).toContain("includeCalls");
+      expect(context).toContain("Stop once the main path");
       expect(context).not.toMatch(/prefer|explorer/i);
       expect(context.length).toBeLessThan(370);
       setProjectEnabledByKey(dataDir, projectKey(project), false);

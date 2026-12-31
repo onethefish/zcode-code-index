@@ -2,8 +2,8 @@ import { isDocLang } from "../extract/documents.js";
 import type { IndexPipeline, IndexStatus } from "../index/pipeline.js";
 import type { IndexStore, RefRow, SymbolRow } from "../index/store.js";
 import { buildDocOutline, findDocMatches, splitDocTerms, type DocOutlineNode } from "../query/docs.js";
-import { callTree, contextFor, locateSymbol, rangeCovers, referencesOf, resolveRef, type SymbolLocator } from "../query/resolve.js";
-import { readDeclaration, scanText, type TextOptions } from "../query/source.js";
+import { callTree, contextFor, isCallable, locateSymbol, rangeCovers, referencesOf, resolveRef, type SymbolLocator } from "../query/resolve.js";
+import { DEFAULT_CHARS, DEFAULT_LINES, readDeclaration, scanText, type TextOptions } from "../query/source.js";
 
 export interface ToolContext {
   pipeline: IndexPipeline;
@@ -431,7 +431,10 @@ function pickSymbol(ctx: ToolContext, locator: SymbolLocator): { chosen?: Symbol
 
 export async function readSymbol(
   ctx: ToolContext,
-  input: { name?: string; container?: string; file?: string; line?: number; column?: number; kind?: string; maxLines?: number; maxChars?: number },
+  input: {
+    name?: string; container?: string; file?: string; line?: number; column?: number; kind?: string;
+    maxLines?: number; maxChars?: number; includeCalls?: boolean;
+  },
 ): Promise<unknown> {
   const locator = locatorFrom(input);
   if (typeof locator === "string") return { error: locator };
@@ -446,20 +449,33 @@ export async function readSymbol(
     ctx.pipeline.prioritize([locator.file]);
   }
   const status = await ctx.pipeline.ensureFresh();
-  return readDeclaration(ctx.pipeline, indexSummary(status), locator, clamp(input.maxLines ?? 120, 1, 400), clamp(input.maxChars ?? 8000, 512, 24000));
+  if (input.file && ctx.pipeline.isAmbiguousFile(input.file)) {
+    return { error: "Ambiguous project file. Use search_file and retry read_symbol with an absolute path." };
+  }
+  return readDeclaration(ctx.pipeline, indexSummary(status), locator,
+    clamp(input.maxLines ?? DEFAULT_LINES, 1, 400), clamp(input.maxChars ?? DEFAULT_CHARS, 512, 24000), input.includeCalls);
 }
 
 export async function searchText(ctx: ToolContext, input: TextOptions): Promise<unknown> {
   if (!input.query.trim() || /[\r\n]/.test(input.query) || input.query.length > 256) return { error: "Provide a single-line literal of 1–256 characters." };
   if (input.paths?.some((path) => !ctx.pipeline.isProjectPath(path))) return { error: "Invalid project path filter." };
+  if (input.context !== undefined && !Number.isSafeInteger(input.context)) return { error: "context must be an integer." };
+  const adjusted: Record<string, number> = {};
+  const bounded = (key: "context" | "limit" | "maxChars", fallback: number, min: number, max: number) => {
+    const requested = input[key] ?? fallback;
+    const value = clamp(requested, min, max);
+    if (value !== requested) adjusted[key] = value;
+    return value;
+  };
   const status = await ctx.pipeline.ensureFresh({ maxWaitMs: 0 });
   const prefixes = normalizePrefixes(ctx, input.paths);
   const index = { ...indexSummary(status), ...(status.filesTooLarge ? { filesTooLarge: status.filesTooLarge } : {}) };
   return scanText(ctx.pipeline, index, (file) => withinPrefixes(file, prefixes), {
     ...input,
-    maxChars: clamp(input.maxChars ?? 8000, 512, 24000),
-    limit: clamp(input.limit ?? 30, 1, 200),
-    context: clamp(input.context ?? 0, 0, 5),
+    maxChars: bounded("maxChars", DEFAULT_CHARS, 512, 24000),
+    limit: bounded("limit", 30, 1, 200),
+    context: bounded("context", 0, 0, 5),
+    adjusted: Object.keys(adjusted).length ? adjusted : undefined,
   });
 }
 
@@ -511,7 +527,7 @@ export async function analyzeCalls(
   const pkgOf = packageLookup(ctx.pipeline.store);
   const { chosen, candidates } = pickSymbol(ctx, locator);
   if (!chosen) return { index: indexSummary(status), error: "No callable declaration matches.", candidates: candidates.map((symbol) => symbolEntry(symbol, pkgOf(symbol.file))) };
-  if (!["function", "method", "constructor"].includes(chosen.kind)) {
+  if (!isCallable(chosen)) {
     return { index: indexSummary(status), error: `analyze_calls needs a function, method or constructor, got ${chosen.kind} '${chosen.qualifiedName}'. Use find_references instead.`, candidates: candidates.map((symbol) => symbolEntry(symbol, pkgOf(symbol.file))) };
   }
   const depth = clamp(input.depth ?? 2, 1, 5);
@@ -535,7 +551,7 @@ interface RenderedNode {
   file?: string;
   line?: number;
   fileLevel?: string;
-  via: { file: string; line: number; kind: string; receiver?: string; confidence: string }[];
+  via: { file: string; line: number; column: number; kind: string; receiver?: string; confidence: string }[];
   children?: RenderedNode[];
 }
 

@@ -33,6 +33,7 @@ describe("read-only source tools", () => {
     await writeFile(join(root, "test.ts"), "\uFEFF" + source);
     await writeFile(join(root, "stale.ts"), "function changing() { return 1; }");
     await writeFile(join(root, "settings.yml"), "key: a.b[0]\nother: axb0\n");
+    await writeFile(join(root, "context.ini"), Array.from({ length: 15 }, (_, i) => `row${i}`).join("\n"));
     await writeFile(join(root, "main.vue"), "<p>直播审核</p>");
     await writeFile(join(root, "sql", "view.SQL"), "head\r\nSELECT 'A.B[0]', 'a.b[0]'\r\nFROM task\r\n");
     await writeFile(join(root, "large.log"), "never-expose".repeat(500));
@@ -109,6 +110,24 @@ describe("read-only source tools", () => {
       read.mockRestore();
       list.mockRestore();
     }
+  });
+
+  it("clamps integer search options before scanning and budgets the effective values", async () => {
+    const input = { query: "row7", paths: ["context.ini"] };
+    const result = await searchText(ctx, { ...input, context: 6, maxChars: 512 });
+    expect(result).toMatchObject({
+      adjusted: { context: 5 }, truncated: false, reasons: [],
+      matches: [{ line: 8, before: ["row2", "row3", "row4", "row5", "row6"], after: ["row8", "row9", "row10", "row11", "row12"] }],
+    });
+    expect(JSON.stringify(result).length).toBeLessThanOrEqual(512);
+    expect(await searchText(ctx, { ...input, context: 5 })).not.toHaveProperty("adjusted");
+    const capped = await searchText(ctx, { ...input, context: -1, limit: 9999999, maxChars: 9999999 });
+    expect(capped).toMatchObject({ adjusted: { context: 0, limit: 200, maxChars: 24000 }, matches: [{ text: "row7" }] });
+    expect(capped).not.toHaveProperty("matches.0.before");
+    expect(await searchText(ctx, { ...input, context: 1.5 })).toHaveProperty("error");
+    const tight = await searchText(ctx, { query: "target", context: 10000, maxChars: 512 });
+    expect(tight).toMatchObject({ truncated: true, reasons: ["maxChars"], adjusted: { context: 5 } });
+    expect(JSON.stringify(tight).length).toBeLessThanOrEqual(512);
   });
 
   it("rejects a stale same-length edit even if the timestamp is restored, and queues a refresh", async () => {

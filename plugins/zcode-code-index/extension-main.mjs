@@ -7698,6 +7698,14 @@ var IndexStore = class {
       this.db.prepare(`${REF_SELECT} WHERE r.file_id = ? AND r.line >= ? AND r.line <= ? ORDER BY r.line, r.col`).all(fileId, startLine, endLine)
     );
   }
+  /** Filter before limiting: overloads may share both a qualified name and a line. */
+  outgoingCallSites(symbol, limit = -1) {
+    return this.mapRefs(this.db.prepare(
+      `${REF_SELECT} WHERE r.file_id = ? AND r.container = ? AND r.kind IN ('call', 'new')
+        AND (r.line, r.col) >= (?, ?) AND (r.line, r.col) < (?, ?)
+        ORDER BY r.line, r.col LIMIT ?`
+    ).all(symbol.fileId, symbol.qualifiedName, symbol.line, symbol.column, symbol.endLine, symbol.endColumn, limit));
+  }
   refsInFile(fileId) {
     return this.mapRefs(this.db.prepare(`${REF_SELECT} WHERE r.file_id = ? ORDER BY r.line, r.col`).all(fileId));
   }
@@ -8535,6 +8543,10 @@ var IndexPipeline = class _IndexPipeline {
   /** Every file the last scan listed (indexed or not), for file search; empty before the first scan. */
   listFiles() {
     return [...this.listed].sort();
+  }
+  /** A bare relative path can name different files in different source roots. */
+  isAmbiguousFile(input) {
+    return this.multiRoot && this.expandPathPrefixes([input]).filter((file) => this.listed.has(file)).length > 1;
   }
   /** Stored keys from the most recent scan only, including unindexed text formats. */
   async readListedFile(stored, remainingBytes = this.maxFileSizeBytes) {

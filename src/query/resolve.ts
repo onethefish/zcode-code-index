@@ -7,6 +7,9 @@ const CALLABLE = new Set<SymbolKind>(["function", "method", "constructor"]);
 const TYPE_LIKE = new Set<SymbolKind>(["class", "interface", "struct", "record", "enum", "annotation", "trait", "type", "type_alias", "namespace", "object"]);
 const VALUE_LIKE = new Set<SymbolKind>(["variable", "constant", "property", "field", "function", "class", "enum", "object", "struct", "record", "interface"]);
 
+export const isCallable = (symbol: SymbolRow) => CALLABLE.has(symbol.kind);
+export const isTypeLike = (symbol: SymbolRow) => TYPE_LIKE.has(symbol.kind);
+
 export type Confidence = "high" | "medium" | "low";
 
 export interface SymbolLocator {
@@ -57,6 +60,7 @@ export interface ReferencesResult {
 export interface CallEdge {
   file: string;
   line: number;
+  column: number;
   kind: RefKind;
   receiver: string;
   confidence: Confidence;
@@ -70,8 +74,9 @@ export interface CallNode {
   children: CallNode[];
 }
 
-export function rangeCovers(symbol: SymbolRow, line: number): boolean {
-  return symbol.line <= line && symbol.endLine >= line;
+export function rangeCovers(symbol: SymbolRow, line: number, column?: number): boolean {
+  return symbol.line <= line && symbol.endLine >= line &&
+    (column === undefined || ((symbol.line !== line || column >= symbol.column) && (symbol.endLine !== line || column < symbol.endColumn)));
 }
 
 /** Declarations matching a locator, best first. */
@@ -86,8 +91,7 @@ export function locateSymbol(store: IndexStore, locator: SymbolLocator): SymbolR
     const line = locator.line;
     const column = locator.column;
     candidates = file
-      ? store.symbolsInFile(file.id).filter((symbol) => (!wanted || symbol.name.toLowerCase() === wanted) && rangeCovers(symbol, line)
-        && (column === undefined || ((symbol.line !== line || column >= symbol.column) && (symbol.endLine !== line || column < symbol.endColumn))))
+      ? store.symbolsInFile(file.id).filter((symbol) => (!wanted || symbol.name.toLowerCase() === wanted) && rangeCovers(symbol, line, column))
       : [];
   } else if (locator.name) {
     candidates = store.symbolsByNameLower(locator.name.toLowerCase());
@@ -369,7 +373,7 @@ export function callTree(
   store: IndexStore,
   root: SymbolRow,
   direction: "incoming" | "outgoing",
-  options: { depth?: number; maxNodes?: number; maxChildren?: number } = {},
+  options: { depth?: number; maxNodes?: number; maxChildren?: number; maxOutgoingSites?: number } = {},
 ): { root: CallNode; nodes: number; truncated: boolean } {
   const depth = Math.min(options.depth ?? 2, 5);
   const maxNodes = Math.max(1, Math.min(Math.trunc(options.maxNodes ?? 200), 1000));
@@ -394,20 +398,25 @@ export function callTree(
       for (const reference of found.references) {
         if (reference.confidence === "low") continue;
         const caller = enclosingSymbol(store, reference.fileId, reference.container, reference.line);
-        const via = { file: reference.file, line: reference.line, kind: reference.kind, receiver: reference.receiver, confidence: reference.confidence };
+        const via = { file: reference.file, line: reference.line, column: reference.column, kind: reference.kind, receiver: reference.receiver, confidence: reference.confidence };
         if (caller) addEdge(String(caller.id), caller, undefined, via);
         else addEdge(`${reference.fileId}:file`, null, reference.file, via);
       }
     } else {
-      for (const ref of store.refsInFileRange(symbol.fileId, symbol.line, symbol.endLine)) {
-        if ((ref.kind !== "call" && ref.kind !== "new") || ref.container !== symbol.qualifiedName) continue;
+      const limit = options.maxOutgoingSites;
+      const sites = store.outgoingCallSites(symbol, limit === undefined ? undefined : limit + 1);
+      if (limit !== undefined && sites.length > limit) {
+        sites.pop();
+        truncated = true;
+      }
+      for (const ref of sites) {
         const resolutions = resolveRef(store, ref, contextFor(store, ref.fileId, contexts), contexts);
         const best = resolutions[0];
         if (!best || best.score < 0) continue;
         const targets = best.confidence === "high" ? [best] : resolutions.filter((entry) => entry.score >= 0 && entry.score >= best.score - 1);
         if (targets.length > 2) truncated = true;
         for (const { candidate, confidence } of targets.slice(0, 2)) {
-          addEdge(String(candidate.id), candidate, undefined, { file: ref.file, line: ref.line, kind: ref.kind, receiver: ref.receiver, confidence });
+          addEdge(String(candidate.id), candidate, undefined, { file: ref.file, line: ref.line, column: ref.column, kind: ref.kind, receiver: ref.receiver, confidence });
         }
       }
     }

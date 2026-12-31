@@ -1,8 +1,11 @@
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import type { IndexPipeline } from "../index/pipeline.js";
-import type { SymbolRow } from "../index/store.js";
-import { locateSymbol, type SymbolLocator } from "./resolve.js";
+import type { IndexStore, SymbolRow } from "../index/store.js";
+import { callTree, isCallable, isTypeLike, locateSymbol, rangeCovers, type SymbolLocator } from "./resolve.js";
+
+export const DEFAULT_LINES = 120;
+export const DEFAULT_CHARS = 8000;
 
 // Count the actual compact MCP JSON, including escaped text, paths and metadata.
 const size = (value: unknown) => JSON.stringify(value).length;
@@ -27,47 +30,136 @@ function lineStart(text: string, line: number): number {
   return offset;
 }
 
-export async function readDeclaration(pipeline: IndexPipeline, index: object, locator: SymbolLocator, maxLines: number, maxChars: number) {
-  // No fuzzy file stems or intermediate container names when returning source.
-  const find = () => locateSymbol(pipeline.store, locator).filter((s) =>
-    (!locator.file || s.file === locator.file) &&
-    (!locator.container || ("." + s.container.toLowerCase()).endsWith("." + locator.container.toLowerCase())),
-  );
-  const matches = find();
-  const symbol = matches[0];
-  if (!symbol || matches.length > 1) {
-    const candidates = matches.slice(0, 8).map((s) => ({ ...position(s), signature: s.signature }));
-    const result = {
-      index, candidates, total: matches.length, truncated: candidates.length < matches.length,
-      error: symbol ? "Ambiguous declaration. Specify container, kind or file + line and column." : "No matching declaration in the index.",
-    };
-    while (candidates.length && size(result) > maxChars) {
-      candidates.pop();
-      result.truncated = true;
-    }
-    return size(result) <= maxChars ? result : tooSmall;
+function matchesContainer(s: SymbolRow, locator: SymbolLocator) {
+  return !locator.container || ("." + s.container.toLowerCase()).endsWith("." + locator.container.toLowerCase());
+}
+
+function declarations(store: IndexStore, locator: SymbolLocator) {
+  // A name or kind must not turn a position inside another method into its enclosing type.
+  // Explicitly targeting a type's own start still works when several declarations share a line.
+  const matches = locateSymbol(store, locator).filter((s) =>
+    (!locator.file || s.file === locator.file) && matchesContainer(s, locator));
+  if (!locator.line || !matches.length) return matches;
+  const { file, line, column } = locator;
+  if (!locator.name && !locator.kind && !locator.container) {
+    // A line between methods is not a request for the entire surrounding class.
+    return matches.filter((s) => !isTypeLike(s) || s.line === line);
   }
+  if (matches.every((s) => s.line === line && (column === undefined || column === s.column))) return matches;
+  const inner = locateSymbol(store, { file, line, column });
+  return matches.filter((s) => inner.some((i) => i.id === s.id) || (s.line === line && (column === undefined || column === s.column)));
+}
+
+/** Suggestions never feed back into selection. Keep the requested file, even on a name conflict. */
+function suggestions(store: IndexStore, locator: SymbolLocator, matches: SymbolRow[], index: object, maxChars: number) {
+  const wanted = locator.name?.toLowerCase();
+  let nearby = matches;
+  if (!matches.length) {
+    if (locator.file) {
+      const file = store.fileByPath(locator.file);
+      if (file?.status === "indexed") nearby = store.symbolsInFile(file.id);
+    } else if (wanted) nearby = store.symbolsByNameLower(wanted);
+    const penalty = (s: SymbolRow) => (wanted && s.name.toLowerCase() !== wanted ? 4 : 0) +
+      (matchesContainer(s, locator) ? 0 : 2) + (locator.kind && s.kind !== locator.kind ? 1 : 0);
+    const distance = (s: SymbolRow) => locator.line ? Math.abs(s.line - locator.line) : 0;
+    nearby.sort((a, b) => penalty(a) - penalty(b) || distance(a) - distance(b) ||
+      (locator.column ? Math.abs(a.column - locator.column) - Math.abs(b.column - locator.column) : 0));
+  }
+  const candidates = nearby.slice(0, 8).map((s) => ({ ...position(s), signature: s.signature }));
+  const result = {
+    index, candidates, total: matches.length, truncated: candidates.length < nearby.length,
+    error: matches.length ? "Ambiguous declaration." : "No matching declaration. Check name and position.",
+    hint: nearby.length ? "Check signature. Retry read_symbol with file, line, column, name and kind."
+      : locator.file ? "Check the exact path with search_file and index_status." : "Try search_symbol with a shorter name.",
+  };
+  while (candidates.length && size(result) > maxChars) {
+    if (candidates.length === 1) {
+      const { file, line, column, name, kind } = candidates[0]!;
+      const compact = { ...result, candidates: [{ file, line, column, name, kind }], truncated: true,
+        hint: "Retry read_symbol with the chosen candidate, or raise maxChars for signatures." };
+      if (size(compact) <= maxChars) return compact;
+      result.hint = "Raise maxChars for candidates.";
+    }
+    candidates.pop();
+    result.truncated = true;
+  }
+  return size(result) <= maxChars ? result : tooSmall;
+}
+
+function typeOutline(store: IndexStore, index: object, symbol: SymbolRow, reason: string, maxChars: number) {
+  const members = store.symbolsInFile(symbol.fileId).filter((s) => s.container === symbol.qualifiedName &&
+    rangeCovers(symbol, s.line, s.column) && s.endLine <= symbol.endLine);
+  const methods = members.filter(isCallable);
+  const rows = methods.length ? methods : members;
+  const outline = rows.slice(0, 24).map(({ name, kind, line, column, endLine }) => ({ name, kind, line, column, endLine }));
+  const result = {
+    index, symbol: position(symbol), mode: "outline", reason, truncated: true,
+    outline, total: rows.length, outlineTruncated: rows.length > outline.length,
+    hint: rows.length ? "Use read_symbol with symbol.file and a member's line + column."
+      : "Use search_text scoped to symbol.file.",
+  };
+  while (outline.length && size(result) > maxChars) {
+    outline.pop();
+    result.outlineTruncated = true;
+    if (!outline.length) result.hint = "Raise maxChars or use search_symbol to find a method.";
+  }
+  return size(result) <= maxChars ? result : tooSmall;
+}
+
+function directCalls(store: IndexStore, symbol: SymbolRow, budget: number) {
+  const tree = callTree(store, symbol, "outgoing", { depth: 1, maxNodes: 9, maxOutgoingSites: 64 });
+  const targets = tree.root.children.flatMap(({ symbol: target, via }) => target ? [{
+    symbol: target.qualifiedName, kind: target.kind, file: target.file, line: target.line, column: target.column,
+    // All outgoing sites are in the selected declaration's file.
+    via: via.map(({ line, column, kind, confidence }) => ({ line, column, kind, confidence })),
+  }] : []);
+  const reasons = tree.truncated ? ["graphLimit"] : [];
+  const calls = { direction: "outgoing", targets, truncated: tree.truncated, reasons };
+  if (size(calls) > budget) {
+    calls.truncated = true;
+    reasons.push("maxChars");
+    while (targets.length && size(calls) > budget) targets.pop();
+  }
+  return calls;
+}
+
+export async function readDeclaration(
+  pipeline: IndexPipeline, index: object, locator: SymbolLocator, maxLines: number, maxChars: number, includeCalls = false,
+) {
+  const find = () => declarations(pipeline.store, locator);
+  const matches = find();
+  const symbol = matches.length === 1 ? matches[0] : undefined;
+  const file = locator.file ?? symbol?.file;
+  const stamp = file && pipeline.store.fileStamp(file);
+  if (!file || (!stamp && !symbol)) return suggestions(pipeline.store, locator, matches, index, maxChars);
   const fail = (error: string) => {
     const result = { index, error };
     return size(result) <= maxChars ? result : tooSmall;
   };
-  const stamp = pipeline.store.fileStamp(symbol.file);
-  if (!stamp?.contentHash || stamp.status !== "indexed" || stamp.id !== symbol.fileId) {
+  if (!stamp || !stamp.contentHash || stamp.status !== "indexed" || (symbol && stamp.id !== symbol.fileId)) {
     return fail("Declaration not current. Check index_status and retry after indexing.");
   }
-  const read = await pipeline.readListedFile(symbol.file);
+  const read = await pipeline.readListedFile(file);
   if ("skipped" in read) return fail('Cannot read project file (' + read.skipped + ').');
   const text = decode(read.raw);
   if (text === undefined) return fail("Binary or invalid UTF-8 file.");
   // Size and mtime alone cannot detect same-length edits. Recheck the selection after async I/O too.
   const hash = createHash("sha1").update(read.raw).digest("hex");
-  const current = pipeline.store.fileStamp(symbol.file);
+  const current = pipeline.store.fileStamp(file);
   const confirmed = find();
-  if (hash !== stamp.contentHash || current?.contentHash !== hash || current.status !== "indexed" ||
-      confirmed.length !== 1 || confirmed[0]?.id !== symbol.id || confirmed[0]?.fileId !== symbol.fileId ||
-      JSON.stringify(position(confirmed[0])) !== JSON.stringify(position(symbol))) {
-    if (hash !== stamp.contentHash && current?.contentHash === stamp.contentHash) pipeline.prioritize([symbol.file], true);
+  const changed = confirmed.length !== matches.length || (symbol && (confirmed[0]?.id !== symbol.id ||
+    confirmed[0]?.fileId !== symbol.fileId || JSON.stringify(position(confirmed[0])) !== JSON.stringify(position(symbol))));
+  if (hash !== stamp.contentHash || current?.contentHash !== hash || current.status !== "indexed" || current.id !== stamp.id || changed) {
+    if (hash !== stamp.contentHash && current?.contentHash === stamp.contentHash) pipeline.prioritize([file], true);
     return fail("Stale declaration or changed file. Retry after indexing.");
+  }
+  if (!symbol) return suggestions(pipeline.store, locator, confirmed, index, maxChars);
+  if (locator.line && locator.column) {
+    const offset = lineStart(text, locator.line);
+    const newline = text.indexOf("\n", offset);
+    if (offset < 0 || offset + locator.column - 1 >= (newline < 0 ? text.length : newline)) {
+      return suggestions(pipeline.store, locator, [], index, maxChars);
+    }
   }
   const start = lineStart(text, symbol.line);
   const last = Math.min(symbol.endLine, symbol.line + maxLines - 1);
@@ -75,14 +167,29 @@ export async function readDeclaration(pipeline: IndexPipeline, index: object, lo
   const from = start + symbol.column - 1;
   const end = last < symbol.endLine ? text.indexOf("\n", lastStart) : lastStart + symbol.endColumn - 1;
   if (start < 0 || lastStart < 0 || end <= from || end > text.length) return fail("Invalid declaration range. Check index_status.");
-  const result = {
+  const source = text.slice(from, Math.min(end, from + maxChars)).replace(/\r\n/g, "\n").replace(/\r$/, "");
+  const preview = {
     index, symbol: position(symbol), startLine: symbol.line, endLine: last,
-    source: text.slice(from, Math.min(end, from + maxChars)).replace(/\r\n/g, "\n").replace(/\r$/, ""),
-    truncated: last < symbol.endLine || end - from > maxChars,
+    source, truncated: last < symbol.endLine || end - from > maxChars,
   };
+  // Preserve small explicit previews, and complete reads with a larger explicit budget.
+  if (isTypeLike(symbol) && (preview.truncated || size(preview) > maxChars)) {
+    const reason = last < symbol.endLine ? "maxLines" : "maxChars";
+    if (symbol.endLine - symbol.line + 1 > DEFAULT_LINES) return typeOutline(pipeline.store, index, symbol, reason, maxChars);
+    const typeEnd = last === symbol.endLine ? end : lineStart(text, symbol.endLine) + symbol.endColumn - 1;
+    if (typeEnd - from > DEFAULT_CHARS ||
+        size({ ...preview, source: text.slice(from, typeEnd).replace(/\r\n/g, "\n") }) > DEFAULT_CHARS) {
+      return typeOutline(pipeline.store, index, symbol, reason, maxChars);
+    }
+  }
+  // Spend spare space first. On long methods share the budget with source.
+  const result: typeof preview & { calls?: ReturnType<typeof directCalls> } = preview;
+  if (includeCalls && isCallable(symbol)) {
+    const spare = maxChars - size(preview) - ',"calls":'.length;
+    result.calls = directCalls(pipeline.store, symbol, Math.max(spare, Math.floor(maxChars / 3)));
+  }
   if (size(result) > maxChars) {
     result.truncated = true;
-    const source = result.source;
     let low = 0;
     let high = source.length;
     while (low < high) {
@@ -147,7 +254,7 @@ function snippet(hit: TextHit, text: string, start: number, end: number, context
 /** Literal search, first occurrence per line. Stop on a result or scan cap, without claiming a total. */
 export async function scanText(
   pipeline: IndexPipeline, index: object, include: (path: string) => boolean,
-  input: TextOptions & Required<Pick<TextOptions, "context" | "limit" | "maxChars">>,
+  input: TextOptions & Required<Pick<TextOptions, "context" | "limit" | "maxChars">> & { adjusted?: Record<string, number> },
 ) {
   const { maxChars, limit, context } = input;
   const extensions = input.extensions?.map((ext) => "." + ext.replace(/^\./, "").toLowerCase());
@@ -158,7 +265,7 @@ export async function scanText(
   let scanned = 0;
   let bytes = 0;
   let used = 0;
-  const metadata = () => ({ index, scanned, skipped, truncated: reasons.size > 0, reasons: [...reasons] });
+  const metadata = () => ({ index, scanned, skipped, ...(input.adjusted && { adjusted: input.adjusted }), truncated: reasons.size > 0, reasons: [...reasons] });
   const result = () => ({ ...metadata(), matches });
   scan: for (const file of pipeline.listFiles()) {
     if (!include(file) || (extensions?.length && !extensions.some((ext) => file.toLowerCase().endsWith(ext)))) continue;
