@@ -152,6 +152,8 @@
     @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
     .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(82px, 1fr)); gap: 6px; }
     .stat { min-width: 0; padding: 6px 8px; border-radius: var(--radius-sm); background: var(--bg-soft); }
+    .stat.wide { grid-column: span 2; }
+    @media (max-width: 190px) { .stat.wide { grid-column: auto; } }
     .stat .k { color: var(--muted); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .stat .v { margin-top: 1px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .stat .v.warn { color: var(--warn); }
@@ -493,9 +495,10 @@
         $("summary").innerHTML = html;
       }
 
-      function statCell(label, value, cls) {
-        return '<div class="stat"><div class="k">' + esc(label) + '</div>' +
-          '<div class="v' + (cls ? " " + cls : "") + '">' + esc(value) + '</div></div>';
+      function statCell(label, value, cls, wide) {
+        var text = value == null ? "" : String(value);
+        return '<div class="stat' + (wide ? " wide" : "") + '"><div class="k">' + esc(label) + '</div>' +
+          '<div class="v' + (cls ? " " + cls : "") + '" title="' + esc(text) + '">' + esc(text) + '</div></div>';
       }
 
       function renderJob(job) {
@@ -615,7 +618,7 @@
             statCell(t("refs"), pendingValue || fmtNumber(stats.refs)) +
             statCell(t("docSections"), pendingValue || fmtNumber(stats.docSections)) +
             statCell(t("size"), fmtBytes(stats.bytes)) +
-            statCell(t("updated"), fmtTime(stats.indexedAt)) +
+            statCell(t("updated"), fmtTime(stats.indexedAt), "", true) +
           '</div>' +
         '</article>';
         return html;

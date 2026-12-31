@@ -282,6 +282,10 @@ zcode plugins install zcode-code-index@zcode-code-index-marketplace --scope user
 
 ## 版本更新
 
+### 0.8.1
+
+- 修复索引管理面板“最近更新”列过窄导致时间被截断的问题：时间单元格占两列显示完整日期时间，并支持悬停查看完整值。
+
 ### 0.8.0
 
 - 新增 Vue 单文件组件（`.vue`）索引：解析 `<script>` / `<script setup>`，支持 Options API（`methods` / `computed` / `props` / `data` / `setup`）与 `defineProps` / `defineOptions` 宏。
