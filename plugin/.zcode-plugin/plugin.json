@@ -1,6 +1,6 @@
 {
   "name": "zcode-code-index",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Incremental multi-root code and documentation index for ZCode. Read verified methods with direct calls and compact outlines for large types via read_symbol. Find code, SQL, UI text and configuration with search_text. Includes per-project controls, skill, hooks and an optional read-only code-index-explorer agent.",
   "description_i18n": {
     "en": "Incremental multi-root code and documentation index for ZCode. Read verified methods with direct calls and compact outlines for large types via read_symbol. Find code, SQL, UI text and configuration with search_text. Includes per-project controls, skill, hooks and an optional read-only code-index-explorer agent.",

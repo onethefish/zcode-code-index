@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { record, type Tool } from "./common.js";
 
 export const OUTCOMES = [
-  "hit", "source", "outline", "empty", "ambiguous", "partialMatch", "disabled", "invalid", "error", "unknown",
+  "hit", "source", "outline", "empty", "pathMiss", "ambiguous", "partialMatch", "disabled", "invalid", "error", "unknown",
 ] as const;
 export type Outcome = typeof OUTCOMES[number];
 
@@ -28,7 +28,7 @@ export function classify(tool: Tool, value: unknown, failed = false): Outcome {
       return result.mode === "outline" ? "outline" : "unknown";
     case "search_file": return matches(result.folders);
     case "search_symbol": return matches(result.symbols);
-    case "search_text": return matches(result.matches);
+    case "search_text": return result.pathMiss === true ? "pathMiss" : matches(result.matches);
     case "search_docs":
       return matches(result.matches) === "empty" && matches(result.partialMatches) === "hit"
         ? "partialMatch" : matches(result.matches);

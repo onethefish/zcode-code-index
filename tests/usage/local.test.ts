@@ -23,7 +23,8 @@ describe("MCP result classification", () => {
     ["read_symbol", { error: "Stale declaration or changed file." }, "error"],
     ["read_symbol", { error: "Provide `name`, or `file` + `line` for the declaration." }, "invalid"],
     ["read_symbol", { disabled: true }, "disabled"], ["read_symbol", {}, "unknown"],
-    ["search_text", { matches: [] }, "empty"], ["search_symbol", { symbols: [{}] }, "hit"],
+    ["search_text", { matches: [] }, "empty"], ["search_text", { matches: [], pathMiss: true }, "pathMiss"],
+    ["search_text", { matches: [], pathMiss: false }, "empty"], ["search_symbol", { symbols: [{}] }, "hit"],
     ["search_file", { folders: [] }, "empty"], ["search_docs", { matches: [], partialMatches: [{}] }, "partialMatch"],
     ["get_symbol_at", { position: {}, resolved: { resolutions: [] } }, "empty"],
     ["get_symbol_at", { resolved: { resolutions: [{}] } }, "hit"],
@@ -122,6 +123,38 @@ describe("opt-in plugin usage", () => {
       calls: 3, probes: 1, unlinked: 1, truncated: 1, stale: 1, partial: 1, hits: 1, results: { empty: 1, error: 1 },
       applicable: { eligible: 5, attempted: 1, dispatched: 1, status: 1, used: 2, hit: 1 },
     });
+  });
+
+  it("separates pathMiss from empty and aggregates same-turn behavior after a first empty query without saving hints", async () => {
+    changeUsage(dir, true);
+    const callText = (value: unknown, turn: string) =>
+      recorder.begin("search_text", { session_id: ids.session_id, turn_id: turn })?.(value, JSON.stringify(value));
+    const callSymbol = (value: unknown, turn: string) =>
+      recorder.begin("search_symbol", { session_id: ids.session_id, turn_id: turn })?.(value, JSON.stringify(value));
+
+    // t1: pathMiss first, never queries index again in the turn.
+    callText({ matches: [], scanned: 0, pathMiss: true, hint: "secret-folder-hint" }, "t1");
+    // t2: pathMiss first, then a hit later in the same turn.
+    callText({ matches: [], scanned: 0, pathMiss: true }, "t2");
+    callSymbol({ symbols: [{ name: "alpha" }] }, "t2");
+    // t3: genuine empty first, retried with another empty (retried, not laterHit).
+    callText({ matches: [], scanned: 4 }, "t3");
+    callText({ matches: [], scanned: 6 }, "t3");
+    // t4: hit first, then empty: not a first-empty turn.
+    callSymbol({ symbols: [{ name: "beta" }] }, "t4");
+    callText({ matches: [] }, "t4");
+    // Unlinked pathMiss still counts in results but not in firstEmpty.
+    recorder.begin("search_text", {})?.({ matches: [], pathMiss: true }, "{}");
+    await setImmediate();
+
+    const local = snapshot().local!;
+    expect(local.results.pathMiss).toBe(3);
+    expect(local.results.empty).toBe(3);
+    expect(local.calls).toBe(8);
+    expect(local.hits).toBe(2);
+    expect(local.firstEmpty).toEqual({ turns: 3, pathMissTurns: 2, retried: 2, laterHit: 1, abandoned: 1 });
+    expect(JSON.stringify(local)).not.toContain("secret-folder-hint");
+    expect(readFileSync(path, "utf8")).not.toContain("secret-folder-hint");
   });
 
   it("expires old events and keeps host errors independent", async () => {

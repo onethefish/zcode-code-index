@@ -831,7 +831,7 @@
       }
 
       function resultsPanel(r, host) {
-        const pct = tr("命中率", "Hit rate"), calls = tr("调用", "Calls"), empty = tr("空结果", "Empty");
+        const pct = tr("命中率", "Hit rate"), calls = tr("调用", "Calls"), empty = tr("空结果", "Empty"), pm = tr("路径未匹配", "Path miss");
         const tool = tr("工具", "Tool"), amb = tr("歧义", "Ambiguous"), cut = tr("截断", "Truncated");
         const tools = r.tools.filter(row => row.calls);
         let body = grid([
@@ -840,10 +840,10 @@
           [tr("大纲后读成员", "Member read"), ratio(r.members, r.outlines), count(r.members, r.outlines)],
           [tr("服务端 P50", "Server P50"), number(r.median) + " ms", number(r.bytes) + " B"]
         ]);
-        body += note(tr("命中率按非空匹配、源码或类型大纲占查询回调的比例计算。空引用也可能正确。恢复只计同轮后续读到所列候选或成员源码的轮次，分母仅含可跟踪轮次。", "Hits include matches, source or type outlines across query callbacks. Empty references may be correct. Recovery requires a later source read of a listed candidate or member in the same trackable turn."));
+        body += note(tr("命中率按非空匹配、源码或类型大纲占查询回调的比例计算。空引用也可能正确。恢复只计同轮后续读到所列候选或成员源码的轮次，分母仅含可跟踪轮次。路径未匹配（pathMiss）表示 search_text 的 paths 未匹配任何已索引文件，计入调用分母但不计入空结果列。", "Hits include matches, source or type outlines across query callbacks. Empty references may be correct. Recovery requires a later source read of a listed candidate or member in the same trackable turn. Path miss means search_text paths matched zero indexed files: counted in calls, listed separately from empty."));
         if (tools.length) {
-          body += table([tool, calls, pct, empty, amb], tools.map(row =>
-            [row.name, row.calls, ratio(row.hits, row.calls), row.results.empty, row.results.ambiguous]), r.calls);
+          body += table([tool, calls, pct, empty, pm, amb], tools.map(row =>
+            [row.name, row.calls, ratio(row.hits, row.calls), row.results.empty, row.results.pathMiss, row.results.ambiguous]), r.calls);
           body += note(tr(`截断 ${r.truncated} 次 · 索引未完成 (partial) ${r.partial} 次 · 扫描过期 (stale) ${r.stale} 次`,
             `Truncated ${r.truncated} · Partial index ${r.partial} · Stale scan ${r.stale}`));
           body += details(tr("结果分类、索引状态与输出体积", "Outcomes, index state and output size"),
@@ -856,6 +856,15 @@
         }
         body += note(tr(`共 ${r.turns} 轮，${r.unlinked} 次无法关联。主会话 ${r.scopes.main} 次，子代理 ${r.scopes.subagent} 次，范围未知 ${r.scopes.unknown} 次。另有 ${r.probes} 次状态查询。`,
           `${r.turns} turns, ${r.unlinked} unlinked calls. Main ${r.scopes.main}, subagent ${r.scopes.subagent}, unknown scope ${r.scopes.unknown}. Plus ${r.probes} status checks.`));
+        const fe = r.firstEmpty || { turns: 0, pathMissTurns: 0, retried: 0, laterHit: 0, abandoned: 0 };
+        body += details(tr("首查空结果后的同轮行为", "Same-turn behavior after an empty first query"),
+          grid([
+            [tr("首查空结果", "First query empty"), number(fe.turns), tr(`含路径未匹配 ${fe.pathMissTurns} 轮`, `${fe.pathMissTurns} path-miss turns`)],
+            [tr("同轮再查比例", "Re-queried"), ratio(fe.retried, fe.turns), count(fe.retried, fe.turns)],
+            [tr("其中后续命中", "Later hit"), ratio(fe.laterHit, fe.turns), count(fe.laterHit, fe.turns)],
+            [tr("未再查索引", "No further query"), ratio(fe.abandoned, fe.turns), count(fe.abandoned, fe.turns)]
+          ]) +
+          note(tr("以每轮首个可关联查询回调返回 empty 或 pathMiss 为起点，按回调完成顺序看同轮后续索引回调。并行调用也可能计入后续；未再查索引可能改用了普通搜索或 Read，不能单独视为回答失败。", "Starts from each turn's first linked query callback returning empty or pathMiss, ordered by callback completion within the turn. Parallel calls can count as later. Not querying again may mean falling back to Grep or Read, not answer failure.")));
         if (host.shared != null) body += note(tr(`其中 ${host.shared} 轮也出现在宿主记录中。`, `${host.shared} turns also appear in host records.`));
         return section(tr("工具实际返回", "Tool results"), body);
       }

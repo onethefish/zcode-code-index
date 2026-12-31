@@ -6,13 +6,13 @@
 
 - MCP 进程按会话隔离、会话结束即被终止 → 索引必须落盘、可跨进程续跑。
 - 多个会话可能同时打开同一工作区 → 单写者（文件锁）+ 多读者（WAL）。
-- hook 进程里没有 Node 兜底 → hook 用 POSIX sh，Node 可用时才执行逻辑。
+- hook 进程优先走轻量入口 `hook.mjs`（无 MCP SDK 依赖、启动快）：Bash 直连 Node 调用，其余经 `advise-*`（POSIX sh）调用；Node 不可用时静默退出。
 
 ## 分层与依赖方向
 
 ```
 plugin/            静态清单与提示层（manifest、.mcp.json、hooks.json、skill、子智能体 agents/、扩展视图页面）
-src/mcp            会话进程：MCP server（10 个工具）、运行时开关 / 控制文件、hook 子命令
+src/mcp            会话进程：MCP server（10 个工具）、运行时开关 / 控制文件、hook 逻辑与轻量入口 hook-main（打包为 hook.mjs）
 src/extension      ZCode 扩展入口（activate/deactivate、视图工具、命令）
    │ 依赖
 src/admin          索引管理服务：列出 / 开关 / 更新 / 删除（与 MCP 进程共享锁与控制文件）；
@@ -54,10 +54,11 @@ src/util           路径、日志、原子写
 1. 视图工具 `usage_report` 接受 1、7、30 天窗口。一次性 `usage-worker.mjs` 读取统计快照后退出。项目列表轮询和 MCP 调用不打开宿主会话库。`src/usage/host.ts` 使用只读连接、`query_only` 和读事务，限制等锁时间。对已知工具筛选后按 `(session_id, turn_id)` 分组，再分别关联轮次、主轮模型请求、首次完成后的各类工具。宿主的 `turn_usage` 以此组合为主键。模型或轮次表不兼容时仍显示可用指标。
 2. `src/mcp/main.ts` 的统一入口只在开启时对实际响应分类。计量最终文本，嵌套 `calls.truncated` 也算截断。定位声明失败附带的附近候选与明确的歧义分开处理。只在内存比对文件、行、列、名称、类型组成的摘要。仅接受同一进程、同一轮、同一运行范围内，开始时间晚于候选返回的源码读取。最多缓存 256 个轮次范围，每组最多 256 个候选和 256 个成员。进程重启、开关变化或淘汰会使未完成关联失效。
 3. MCP 优先从 `ctx.mcpReq._meta["com.zcode/request-context"]` 读取 `session_id`、`turn_id` 和 `runtime_scope`，兼容扁平元数据。Hook 使用载荷内的驼峰或下划线字段。用插件库中的随机密钥为会话与轮次组合计算 HMAC。返回面板的只有汇总，不传密钥或轮次标识。缺少 ID 时不使用目录、PID 或时间推断。
-4. `UserPromptSubmit` 只记录规则类别，混合问题按流程、文档、引用与调用、定义与结构、其他的优先级归入一类。按轮累计采用、命中、引导、提醒、尝试、派发和实际状态查询，未分类和关闭项目单列。既有 `PreToolUse` 提醒状态中的 `indexCalls` 不作为采用证据。
+4. `UserPromptSubmit` 只记录规则类别，混合问题按流程、文档、收益/影响面（归入引用与调用）、其余符号类（引用或定义）、其他的优先级归入一类。按轮累计采用、命中、引导、提醒、尝试、派发和实际状态查询，未分类和关闭项目单列。既有 `PreToolUse` 提醒状态中的 `indexCalls` 不作为采用证据。
 5. `src/usage/store.ts` 只写固定字段。MCP 将数值与枚举交给下一次事件循环写入，Hook 在短事务内写入。开关和清除操作更换记录代次，迟到的旧写入会丢弃。清除还会重置关联密钥。写入和切换时清理 7 天前的事件，报表始终排除过期记录。锁冲突或损坏时跳过统计，插件工具和 Hook 仍返回原结果。
 6. `src/usage/navigation.ts` 在启用统计且有本机对应回调时才运行。按 HMAC 轮次、工具结果类别和回调时间筛选，再用宿主会话和工具调用 ID 连接 `tool_usage` 与 `part`，校验名称、完成状态和截断。SQLite 在内存中核验普通 Read 的制表符行号前缀是否连续，拒绝偏移或限行矛盾、行号跳跃、未编号输出和超过 1 MiB 的工具记录。只投影定位和计量字段，不将源码或对话正文交给 JS。相对路径以宿主会话目录解析，绝不按文件名后缀猜测。只计后续启动的同轮读取。候选按歧义调用去重，字节按 Read 去重。直接命中和原有按轮恢复率在缺失宿主位置时仍可用。停用后不再访问工具位置，重新开启或清除时重置核对起点。
 7. `src/usage/families.ts` 按请求开始时间过滤 `model_usage`，以物理请求 `id` 去重，分别计量主会话的 `main_turn` 和子会话的 `subagent`。每个请求只能归入一条完整的 `session.parent_id` 父链。父链缺失、循环、角色或重复 ID 内容冲突则排除。以整组窗口内是否观察到索引查询分层，主轮数单列，绝不根据相近时间或共享 trace 推测问题归属。不累加父子耗时。该汇总独立于旧的同轮指标，不计算节省。
+8. `pathMiss` 是 `search_text` 专有结果类别（载荷含 `pathMiss: true`）：`paths` 过滤连一个已索引文件都未匹配到时产生，与扫描过文件的真实 `empty` 分开计数，仍计入调用分母且不算命中。`pathMiss` 不是截断，不改变 `truncated` 与 `reasons`。`src/usage/report.ts` 在不改表结构的前提下按 `(at, rowid)` 顺序在内存遍历 `events`，对每个匿名轮次的首个可关联查询回调记录是否为 `empty`/`pathMiss`，再累计同轮后续查询回调次数与是否命中，得出 `firstEmpty`（turns、pathMissTurns、retried、laterHit、abandoned）。`hint` 与路径参数不写入 `usage.sqlite`。
 
 ## 事件顺序
 
@@ -147,19 +148,20 @@ Java 方法调用优先按声明查找。在字段所属文件解析类型，检
 - 声明定位与候选建议分开。仅按位置读取时选择最内层声明，落在类型内的成员间隙时给候选。名称或种类不能将方法内的位置改指到外层类型。无匹配时先按名称、容器和种类排序，再比较行列距离。建议不参与自动选择。
 - 声明可完整返回时保留源码。超出默认读取预算且本次无法读全的类型改给直接可调用成员的行列大纲。容器和源码范围共同限定成员，排除嵌套类型的方法和同文件的其他类型。缺少可调用成员时退到其他直接成员。
 - `includeCalls` 在确认函数、方法或构造器后调用同一个 `callTree`。SQLite 按文件、限定名、起止行列和引用种类筛选下游调用点，多取一个判断是否超过 64 个。深度 1，节点上限 9（包括根），每个调用点最多保留 2 个候选。结果省略重复的调用方路径。调用关系可使用源码之外的剩余空间，长方法为调用关系预留约三分之一总预算。最外层 `truncated` 标注源码，`calls.truncated` 单独标注关系。下游是静态索引中的候选，未逐个打开目标文件验证。
-- `search_text` 在 MCP 入口校验整数类型、最小结果数及最小字符预算。工具层按合法区间限幅后再扫描，调整值计入返回预算。按清单做路径和扩展名过滤后，直接扫描 UTF-8 文件。按行取首个字面量命中，长行在命中周围保留片段。达到结果、字符、扫描文件数或字节上限后停止，返回截断原因。两项工具都按实际紧凑 JSON 长度控制返回预算。
+- `search_text` 在 MCP 入口校验整数类型、最小结果数及最小字符预算。工具层按合法区间限幅后再扫描，调整值计入返回预算。按清单做路径和扩展名过滤后，直接扫描 UTF-8 文件。按行取首个字面量命中，长行在命中周围保留片段。达到结果、字符、扫描文件数或字节上限后停止，返回截断原因。零命中时按 `paths` 是否匹配到文件（`pathFiles`，与受 `extensions` 影响的 `scanned` 分开计）、`maxChars`/`scanBudget` 原因和查询形态生成 `hint`；`pathFiles === 0` 且指定了非空 `paths` 前缀时附 `pathMiss: true`。`hint` 只在最终零命中时挂载，若超出 `maxChars` 会先移除 `hint` 再按既有预算规则收敛。两项工具都按实际紧凑 JSON 长度控制返回预算。
 
 ## 主动使用层
 
 - `.mcp.json` 中 `alwaysLoad: true`：工具不进入 ToolSearch 延迟加载。
 - 插件可选只读角色 `zcode-code-index:code-index-explorer` 可直接用 10 个索引工具。保留父模型、`injectAgentsMd: false` 和 `maxTurns: 16`。构建脚本原样复制角色定义，冒烟测试检查打包后的头部字段。按 [ZCode 字段说明](https://zcode.z.ai/cn/docs/subagents) 与 [子智能体设计](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/design/v2/tool/07-subagent.md)，轮数针对一次子智能体调用的内部查询循环。宿主的 `turnId` 是会话事件标识。一个标识下可观察到多次模型请求，工具调用数也不能推出内部循环计数。插件不计数也不中断宿主循环，具体宿主版本如何执行该配置未验证。
-- skill 与 `SessionStart` 说明工具选择和委派范围，保留用户选择的角色。`UserPromptSubmit` 识别符号、文档和业务流程问题。关键方法和直接下游可一次读取，只需关系或缺上游才浅查 `analyze_calls`。复用大纲、路径和搜索结果，主链足以回答便停止。子报告默认简短给出结论、带行号的关键证据和重要缺口，详细程度服从用户要求。
-- `PreToolUse`（matcher `Grep|Glob|Explore|Agent|Task|mcp__.*code-index.*`）：
+- skill 与 `SessionStart` 说明工具选择和委派范围，保留用户选择的角色。`UserPromptSubmit` 识别符号、文档、业务流程以及“去掉/下线/删除 + 收益/影响/代价”的影响面问题（归入 `reference` 类别）。关键方法和直接下游可一次读取，只需关系或缺上游才浅查 `analyze_calls`。复用大纲、路径和搜索结果，主链足以回答便停止。子报告默认简短给出结论、带行号的关键证据和重要缺口，详细程度服从用户要求。
+- `PreToolUse`（matcher `Grep|Glob|Explore|Agent|Task|mcp__.*code-index.*`，另有 `Bash` 单独条目直连 `node hook.mjs pre-tool`）：
   - 任一个 code-index MCP 工具调用，或派发 `code-index-explorer` 子智能体（裸名 / 规范名）→ 重置本会话连续未使用索引计数与提醒标记（派发专用探索子智能体视为使用过索引，且不改写其提示）；
   - `Agent` / `Task` 派发 → 对其他子代理通过 `updatedInput` 在 `prompt` 末尾追加固定指引（`[code-index subagent guidance]` 标记，已有不重复；Explore 追加读取纪律 `[code-index explore guidance]`），子代理不依赖自身 hook 即可看到指引；该 hook 同时注册在工具事件上，子代理会话中的工具调用（宿主同样触发插件 hook 时）沿用同一套提醒与统计；
   - 工作区/目录级 `Grep`/`Glob` 或 `Explore` 派发 → 递增连续未使用索引计数（单文件路径及 `node_modules`/`.git`/`dist` 等未索引目录不计），达到 2 次且当前连续段未提醒 → 注入一次 `additionalContext` 提醒；同一连续段不重复，直到再次使用索引工具后重置。
-- `PostToolUse`（matcher `Grep|Glob`）：返回 `numFiles >= 10` 或 `truncated: true` 且当前连续段尚未提醒时补发一次提醒。
-- hooks 为 POSIX sh：`run-hook.cmd`（cmd/sh 多语言启动器）→ `advise-*` 脚本 → 有 `node` 时调用 `mcp-server.mjs hook …`，否则保持静默，避免绕过项目关闭设置；任何失败都静默放行（`onError: allow`，退出码 0）。
+  - `Bash` 命令先经 `looksLikeShellSearch` 快速预筛（无 `grep`/`rg`/`find` 字样直接返回，不读项目库和配置）；命中后用引号感知的分词器按 `;`/`&&`/`||`/`|` 切分命令段并跟踪段内 `cd`，跳过 `>` 重定向目标。递归 `grep -r`（`-r`/`-R` 或 `--recursive`）、默认递归的 `rg`、通配符/目录目标的普通 `grep` 与 `find` 起始目录按目录广搜处理；单文件目标、管道后无显式文件参数的 `grep`/`rg`（stdin 过滤）、不存在路径及未索引目录段不计入。识别到广搜后复用同一 `consecutiveSearchCalls` / `reminderShown` 状态机。
+- `PostToolUse`（matcher `Grep|Glob` 走原包装器，matcher `Bash` 直连 `node hook.mjs post-tool`）：Grep/Glob 返回 `numFiles >= 10` 或 `truncated: true` 且当前连续段尚未提醒时补发一次提醒；`Bash` 中 `grep`/`rg`/`find` 命令结果含 `<persisted-output>` 或 `Output too large` 时同样补发一次 `large` 提醒（输出已超大即视为广搜证据，显式多文件目标也覆盖，非搜索命令由快速预筛跳过）。
+- hooks 运行时：`src/mcp/hook-main.ts` 打包为独立的 `hook.mjs`，只依赖 `hooks.ts` 与 Node 内置模块，不加载 MCP SDK / zod / 工具实现，冷启动约 60ms。`Bash` 条目直接 `node "${CLAUDE_PLUGIN_ROOT}/hook.mjs" <kind>`，失败才回退 `sh run-hook.cmd advise-tool-*`，避免每次 shell 调用都承担 `sh → cmd → bash` 的多进程开销。四个 `advise-*` 脚本也优先执行存在的 `hook.mjs`，缺失时回退 `mcp-server.mjs hook …`；`mcp-server.mjs hook` 保留兼容。所有路径都在 `node` 缺失或异常时静默放行（`onError: allow`，脚本退出码 0）。
 
 ## 与 IntelliJ 的对照
 

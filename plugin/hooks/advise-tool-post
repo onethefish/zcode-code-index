@@ -1,14 +1,19 @@
 #!/bin/sh
-# PostToolUse: a broad Grep/Glob result that touched many files reminds the agent
-# to prefer code-index tools when the index has not been used in this session.
+# PostToolUse: a broad Grep/Glob result that touched many files, or a broad shell search
+# whose output was persisted due to size, reminds the agent to prefer code-index tools
+# when they have not been used since the last streak.
 root=${CLAUDE_PLUGIN_ROOT:-${ZCODE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd)}}
 case "$root" in
   *\\*) command -v cygpath >/dev/null 2>&1 && root=$(cygpath -u "$root") ;;
 esac
-server="$root/mcp-server.mjs"
-[ -r "$server" ] || exit 0
+entry="$root/hook.mjs"
+[ -r "$entry" ] || entry="$root/mcp-server.mjs"
+[ -r "$entry" ] || exit 0
 
 if command -v node >/dev/null 2>&1; then
-  node "$server" hook post-tool 2>/dev/null && exit 0
+  case "$entry" in
+    */hook.mjs) node "$entry" post-tool 2>/dev/null && exit 0 ;;
+    *) node "$entry" hook post-tool 2>/dev/null && exit 0 ;;
+  esac
 fi
 exit 0

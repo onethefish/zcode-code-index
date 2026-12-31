@@ -375,4 +375,97 @@ describe("PreToolUse / PostToolUse hooks", () => {
     expect(r.disabledPrompts).toBe(1);
     expect(r.promptGuides).toBe(4);
   });
+
+  it("guides benefit/impact removal questions and counts them as reference adoption candidates", async () => {
+    changeUsage(dataDir, true);
+    for (const prompt of ["我想要去掉底部页签的动态你分析下收益", "下线会员等级体系会有什么影响", "分析去掉底部导航的代价"]) {
+      const context = hookSpecific(await hook("prompt", { prompt, sessionId: "s-impact", turnId: prompt }))?.additionalContext as string;
+      expect(context).toContain("find_references");
+      expect(context).toContain("search_docs");
+      expect(context).toContain("distinct gap");
+    }
+    for (const prompt of ["删除临时文件", "去掉按钮圆角", "帮我删掉 src/a.ts"]) {
+      expect(await hook("prompt", { prompt, sessionId: "s-impact-no", turnId: prompt })).toBeUndefined();
+    }
+    const r = usageReport(dataDir, 7, Date.now(), join(dataDir, "absent")).local!;
+    expect(r.applicable).toMatchObject({ eligible: 3, guided: 3 });
+    expect(r.questions.find(q => q.name === "reference")).toMatchObject({ eligible: 3, guided: 3 });
+    expect(r.questions.find(q => q.name === "other")).toMatchObject({ eligible: 3, guided: 0 });
+
+    const sessionContext = hookSpecific(await hook("session-start", {}))?.additionalContext as string;
+    expect(sessionContext).toContain("pathMiss");
+    expect(sessionContext).toContain("follow its hint once");
+  });
+
+  it("reminds on broad shell grep/rg/find while ignoring narrow, piped, redirect and unindexed searches", async () => {
+    const bash = (session: string, command: string, id: string) =>
+      hook("pre-tool", { session_id: session, tool_name: "Bash", tool_use_id: id, tool_input: { command } });
+
+    // Ordinary shell commands never count or remind.
+    const plainSession = "sess-shell-plain";
+    for (const [i, cmd] of ["git status", "npm test", "ls -la src", "grep -n alpha src/a.ts", "grep -n alpha src/a.ts > out.txt",
+      "cat src/a.ts | grep alpha", "grep -rn alpha node_modules", "find node_modules -name '*.ts'",
+      "find nonexistent-dir -name '*.ts'", "grep -rn alpha node_modules/target"].entries()) {
+      expect(hookSpecific(await bash(plainSession, cmd, `plain-${i}`))).toBeUndefined();
+    }
+
+    const session = "sess-shell-broad-seq";
+    // 1st broad shell grep inside a cd; single-file grep afterwards does not increment.
+    expect(hookSpecific(await bash(session, 'cd src && grep -rn "alpha" .', "b1"))).toBeUndefined();
+    expect(hookSpecific(await bash(session, "git status", "b1-plain"))).toBeUndefined();
+    expect(hookSpecific(await bash(session, "grep -n alpha src/a.ts", "b1-file"))).toBeUndefined();
+    // 2nd consecutive broad search (Shell find) triggers the reminder.
+    const second = hookSpecific(await bash(session, "find src -name '*.ts'", "b2"))?.additionalContext as string | undefined;
+    expect(second).toMatch(/broad Shell find search/);
+    expect(second).toContain("before an index query");
+    expect(second).toContain("search_symbol");
+    // Streak already reminded.
+    expect(hookSpecific(await bash(session, "rg alpha src", "b3"))).toBeUndefined();
+
+    // After an empty index call, two more broad shell greps are reminded with "since your last index query".
+    const afterIndex = "sess-shell-after-index";
+    await bash(afterIndex, "echo warmup", "warm");
+    await hook("pre-tool", { session_id: afterIndex, tool_name: "mcp__code-index__search_text", tool_use_id: "idx-1", tool_input: { query: "alpha" } });
+    expect(hookSpecific(await bash(afterIndex, "grep -rn alpha src", "a1"))).toBeUndefined();
+    const reminded = hookSpecific(await bash(afterIndex, "grep -rn alpha src", "a2"))?.additionalContext as string | undefined;
+    expect(reminded).toContain("Shell grep");
+    expect(reminded).toContain("since your last index query");
+
+    // Single-file rg is not broad.
+    const rgFileSession = "sess-rg-file";
+    for (let i = 0; i < 3; i++) {
+      expect(hookSpecific(await bash(rgFileSession, "rg alpha src/a.ts", `rg-${i}`))).toBeUndefined();
+    }
+  });
+
+  it("reminds once from PostToolUse when broad or oversized shell output is persisted due to size", async () => {
+    await write(project, "docs/guide.md", "群动态\n");
+    const session = "sess-shell-post-large";
+    const post = await hook("post-tool", {
+      session_id: session,
+      tool_name: "Bash",
+      tool_use_id: "p1",
+      tool_input: { command: "grep -n 群动态 docs/a.md docs/b.md docs/c.md | head -100" },
+      tool_response: "<persisted-output>\nOutput too large (43.9KB). Full output saved to: ...",
+    });
+    const specific = hookSpecific(post);
+    expect(specific?.hookEventName).toBe("PostToolUse");
+    expect(specific?.additionalContext).toMatch(/Shell text search produced oversized output/);
+
+    // Same-session follow-up broad search is not nagged again after the reminder.
+    const again = await hook("pre-tool", {
+      session_id: session, tool_name: "Bash", tool_use_id: "p1b", tool_input: { command: "grep -rn alpha src" },
+    });
+    expect(hookSpecific(again)?.additionalContext).toBeUndefined();
+
+    // A non-search Bash post payload never produces reminders even if its output was large.
+    const plain = await hook("post-tool", {
+      session_id: "sess-shell-post-plain",
+      tool_name: "Bash",
+      tool_use_id: "p2",
+      tool_input: { command: "cat package.json" },
+      tool_response: "<persisted-output>\nOutput too large (50KB).",
+    });
+    expect(hookSpecific(plain)).toBeUndefined();
+  });
 });

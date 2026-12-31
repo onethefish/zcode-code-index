@@ -175,4 +175,63 @@ describe("read-only source tools", () => {
     expect(await readSymbol(ctx, { name: "safe" })).not.toHaveProperty("source");
     expect(await readSymbol(ctx, { file: "replace/inside.ts", line: 1 })).not.toHaveProperty("source");
   });
+
+  it("flags paths that match no indexed files and gives actionable hints on empty results", async () => {
+    const missed = await searchText(ctx, { query: "Tabs", paths: ["app/app"] });
+    expect(missed).toMatchObject({
+      pathMiss: true, scanned: 0, truncated: false, reasons: [], matches: [],
+      hint: expect.stringContaining("paths matched 0 indexed files"),
+    });
+
+    const extensionMiss = await searchText(ctx, { query: "SELECT", paths: ["sql"], extensions: ["ts"] });
+    expect(extensionMiss).toMatchObject({ scanned: 0, matches: [], hint: expect.stringContaining("extensions matched none") });
+    expect(extensionMiss).not.toHaveProperty("pathMiss");
+
+    const literalMiss = await searchText(ctx, { query: "definitely-absent-literal-xyz", paths: ["sql"] });
+    expect(literalMiss).toMatchObject({ scanned: 1, matches: [], truncated: false, reasons: [], hint: expect.any(String) });
+    expect(literalMiss).not.toHaveProperty("pathMiss");
+
+    const symbolish = await searchText(ctx, { query: "nonExistentSymbolNameXYZ" }) as { hint: string };
+    expect(symbolish.hint).toMatch(/search_symbol|find_references/);
+
+    // A miss within existing paths is not a pathMiss and suggests widening paths.
+    const narrowMiss = await searchText(ctx, { query: "absent-literal-xyz", paths: ["sql"] }) as { hint: string; pathMiss?: boolean };
+    expect(narrowMiss.pathMiss).toBeUndefined();
+    expect(narrowMiss.hint).toContain("widen paths");
+  });
+
+  it("mentions multi-root folder labels on pathMiss and never exceeds a tight maxChars budget", async () => {
+    const originalStatus = await ctx.pipeline.ensureFresh();
+    const ensure = vi.spyOn(ctx.pipeline, "ensureFresh").mockResolvedValue({
+      ...originalStatus, projectRoots: ["/ws/yuanfang-app", "/ws/serva-lib"],
+    });
+    const expand = vi.spyOn(ctx.pipeline, "expandPathPrefixes").mockReturnValue(["/ws/yuanfang-app/app/app", "/ws/serva-lib/app/app"]);
+    const list = vi.spyOn(ctx.pipeline, "listFiles").mockReturnValue(["/ws/yuanfang-app/app/src/app/tabs.tsx"]);
+    try {
+      const res = await searchText(ctx, { query: "Tabs", paths: ["app/app"] }) as { pathMiss?: boolean; hint?: string };
+      expect(res.pathMiss).toBe(true);
+      expect(res.hint).toContain("yuanfang-app");
+      expect(res.hint).toContain("serva-lib");
+      expect(res.hint).toContain("<folder>/<subpath>");
+    } finally {
+      ensure.mockRestore();
+      expand.mockRestore();
+      list.mockRestore();
+    }
+
+    const { scanText } = await import("../../src/query/source.js");
+    const fakePipeline = {
+      listFiles: () => ["/ws/yuanfang-app/a.ts"],
+      readListedFile: async () => ({ raw: Buffer.from("target") }),
+    };
+    const tight = await scanText(
+      fakePipeline as never,
+      { state: "ready", partial: false, stale: false, roots: ["/ws/" + "r".repeat(150), "/other/second"] },
+      () => false,
+      { query: "absent", context: 0, limit: 30, maxChars: 512, pathFilter: true, paths: ["/ws/nonexistent-" + "x".repeat(40)] },
+    );
+    expect(JSON.stringify(tight).length).toBeLessThanOrEqual(512);
+    expect(tight).toMatchObject({ matches: [], pathMiss: true });
+    expect(tight).not.toHaveProperty("hint");
+  });
 });

@@ -475,6 +475,7 @@ export async function searchText(ctx: ToolContext, input: TextOptions): Promise<
     maxChars: bounded("maxChars", DEFAULT_CHARS, 512, 24000),
     limit: bounded("limit", 30, 1, 200),
     context: bounded("context", 0, 0, 5),
+    pathFilter: prefixes.length > 0,
     adjusted: Object.keys(adjusted).length ? adjusted : undefined,
   });
 }

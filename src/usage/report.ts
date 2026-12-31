@@ -29,6 +29,7 @@ function turnState() {
     question: undefined as Question | undefined, guided: false, attempted: false, dispatched: false,
     status: false, reminded: false, used: false, hit: false,
     ambiguous: false, recovered: false, outline: false, member: false,
+    seenCall: false, firstMiss: false, firstPathMiss: false, laterCalls: 0, laterHit: false,
   };
 }
 
@@ -41,7 +42,7 @@ function localUsage(db: DatabaseSync, enabled: boolean, from: number, now: numbe
   const scopes = counts(["main", "subagent", "unknown"] as const);
   let probes = 0, unlinked = 0, missingPrompts = 0, disabledPrompts = 0, promptGuides = 0, sessionGuides = 0;
   let first: number | null = null;
-  const rows = db.prepare("SELECT * FROM events WHERE at BETWEEN ? AND ? ORDER BY at").iterate(from, now);
+  const rows = db.prepare("SELECT * FROM events WHERE at BETWEEN ? AND ? ORDER BY at, rowid").iterate(from, now);
   for (const row of rows) {
     first ??= Number(row.at);
     const key = typeof row.turn === "string" ? row.turn : null;
@@ -99,6 +100,14 @@ function localUsage(db: DatabaseSync, enabled: boolean, from: number, now: numbe
       observations.set(key, events);
     }
     turn.used = true;
+    if (!turn.seenCall) {
+      turn.seenCall = true;
+      turn.firstMiss = outcome === "empty" || outcome === "pathMiss";
+      turn.firstPathMiss = outcome === "pathMiss";
+    } else {
+      turn.laterCalls++;
+      turn.laterHit ||= hit;
+    }
     turn.hit ||= hit;
     turn.ambiguous ||= outcome === "ambiguous" && !!row.trackable;
     turn.outline ||= outcome === "outline" && !!row.trackable;
@@ -108,8 +117,16 @@ function localUsage(db: DatabaseSync, enabled: boolean, from: number, now: numbe
 
   const applicable = adoption();
   const questions = new Map(QUESTIONS.map(q => [q, adoption()]));
+  const firstEmpty = { turns: 0, pathMissTurns: 0, retried: 0, laterHit: 0, abandoned: 0 };
   let ambiguous = 0, recovered = 0, outlines = 0, members = 0, withoutPrompt = 0;
   for (const turn of turns.values()) {
+    if (turn.firstMiss) {
+      firstEmpty.turns++;
+      firstEmpty.pathMissTurns += Number(turn.firstPathMiss);
+      if (turn.laterCalls > 0) firstEmpty.retried++;
+      else firstEmpty.abandoned++;
+      if (turn.laterHit) firstEmpty.laterHit++;
+    }
     if (turn.ambiguous) {
       ambiguous++;
       if (turn.recovered) recovered++;
@@ -137,7 +154,7 @@ function localUsage(db: DatabaseSync, enabled: boolean, from: number, now: numbe
   return {
     enabled, from, first, ...summarize(totals), probes, scopes, unlinked, turns: linked.size, withoutPrompt,
     tools: [...tools].map(([name, stats]) => ({ name, ...summarize(stats) })),
-    ambiguous, recovered, outlines, members, applicable, questions: [...questions].map(([name, group]) => ({ name, ...group })),
+    ambiguous, recovered, outlines, members, firstEmpty, applicable, questions: [...questions].map(([name, group]) => ({ name, ...group })),
     hooks, missingPrompts, disabledPrompts, promptGuides, sessionGuides,
   };
 }

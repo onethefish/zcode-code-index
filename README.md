@@ -137,7 +137,9 @@ npm run verify
 
 | 指标 | 口径 |
 | --- | --- |
-| 命中率 | 返回非空匹配、源码或类型大纲的次数除以九种工具实际进入 MCP 回调的次数。仅有文档部分建议、未找到时的附近候选、无引用、只有根节点的调用树均不算命中。空结果也可能正确 |
+| 命中率 | 返回非空匹配、源码或类型大纲的次数除以九种工具实际进入 MCP 回调的次数。仅有文档部分建议、未找到时的附近候选、无引用、只有根节点的调用树均不算命中。空结果也可能正确；`pathMiss` 计入分母但不计入 `empty` |
+| 路径未匹配（pathMiss） | `search_text` 指定了 `paths`，但没有任何已索引文件落在这些前缀下（路径写错、层级不对、被 Git 忽略或不在索引内）。与扫描了文件后的真实空结果 `empty` 分开统计，便于区分“路径给错”与“确实没这个词”。若由 `extensions` 过滤导致 0 文件可扫，不计入 `pathMiss` |
+| 首查空结果后续行为 | 每轮首个可关联查询回调返回 `empty` 或 `pathMiss` 的轮次中，同轮再查索引、后续命中与未再查索引的轮次和比例。按回调完成时间（同毫秒按写入顺序）排序，含同轮并行调用；未再查索引可能改用了普通搜索或 Read，不能单独视为回答失败 |
 | 歧义恢复率 | 分母为返回可跟踪声明候选的歧义轮次。分子要求同轮随后发起的 `read_symbol` 确实返回其中一个声明的源码 |
 | 直接返回源码 | 返回非空源码的 `read_symbol` 调用数 / 该工具全部回调数，含成功重试。宿主完成、候选和大纲都不等于读到源码 |
 | 歧义后重试命中 | 按歧义调用计数。要求同轮同运行范围，随后发起的 `read_symbol` 真正读到所列声明，文件、起止行、起始列、名称和种类一致 |
@@ -155,9 +157,12 @@ npm run verify
 
 ## 提示与 hooks
 
-- `SessionStart` 提示索引状态。`UserPromptSubmit` 识别定义、引用、调用链、文档和业务流程问题，例如“请帮我看看直播审核是如何执行的”。单独要求“执行 npm test”不会触发流程提示。
-- 连续两次大范围 Grep、Glob 或 Explore 未使用索引，或搜索结果涉及至少 10 个文件、发生截断时，hooks 最多提醒一次。调用任一索引工具会重置提醒。已使用索引后的 Explore 派发不计入连续次数。
-- Windows 下 hooks 通过 `run-hook.cmd` 查找 PATH 或常见安装目录中的 Git Bash（`bash.exe`）执行；没有 bash 时静默退出，不阻塞会话，也不影响 MCP 工具。
+- `SessionStart` 提示索引状态，并提醒空结果先按 `hint`/`pathMiss` 核对路径再退回 shell grep。`UserPromptSubmit` 识别定义、引用、调用链、文档、业务流程，以及“去掉/下线/删除某功能的收益或影响”类问题（归入引用与调用类采用率统计，提示用 `find_references`、`search_symbol`、`search_docs`）。单独要求“执行 npm test”或“去掉按钮圆角”不会触发专项提示。
+- 连续两次大范围搜索未使用索引，或单次结果范围过大时，hooks 最多提醒一次，调用任一索引工具会重置提醒：
+  - 大范围工具搜索：工作区/目录级 `Grep`、`Glob` 或 `Explore` 派发；已使用索引后的 `Explore` 派发不计入连续次数。
+  - 大范围 shell 搜索（`Bash`）：递归 `grep -r`/`rg` 与非递归通配符/目录 `grep`、`find` 目录搜索；单文件搜索、管道后无文件参数的 `grep`（过滤 stdin）、重定向目标以及 `node_modules`/`target`/`dist` 等未索引目录不计入。
+  - 大结果提醒：Grep/Glob 结果涉及至少 10 个文件或截断；Bash 中 `grep`/`rg`/`find` 命令输出过大转存（`<persisted-output>` / `Output too large`，即使目标是显式多文件也会提醒一次）。
+- 为降低每次工具调用的开销，hooks 优先运行不依赖 MCP SDK 的轻量入口 `hook.mjs`。`Bash` 的 PreToolUse/PostToolUse 直接执行 `node hook.mjs`（跳过 Windows 上 `sh → cmd → bash` 多层包装），非搜索类 shell 命令在读取项目库和配置前直接退出。其余 hooks 由 `advise-*` 包装脚本优先调用 `hook.mjs`，缺失时回退 `mcp-server.mjs hook …`；`Bash` 直连失败时也会回退到包装脚本。Windows 下包装脚本通过 `run-hook.cmd` 查找 Git Bash；没有 Node 或 bash 时静默退出，不阻塞会话，也不影响 MCP 工具。
 
 ## 工具
 
@@ -165,7 +170,7 @@ npm run verify
 | --- | --- | --- |
 | `search_symbol` | X 在哪定义、有哪些同名声明 | `query`（精确 → 前缀 → 包含）、`mode`、`kind`、`paths`、`limit`（默认 30）；命中精简为 `name`、去包名的 `container`、`file:line`、`signature` |
 | `read_symbol` | 核实声明源码，可附直接下游 | `name` + 可选 `container`、`kind`、`file`，或 `file` + `line`，可加 `column`。支持 `includeCalls`、`maxLines`、`maxChars` |
-| `search_text` | 查找字符串、配置键、SQL、前端文案等 | `query`、`paths`、`extensions`、`caseSensitive`、`limit`、`context`、`maxChars` |
+| `search_text` | 查找字符串、配置键、SQL、前端文案等 | `query`、`paths`、`extensions`、`caseSensitive`、`limit`、`context`、`maxChars`；空结果附 `hint`，`paths` 无文件匹配时带 `pathMiss: true` |
 | `get_file_structure` | 嵌套声明或文档标题大纲 | `file`。源码默认 `detail: "full"` 包含签名和文档首行，`"minimal"` 只保留名称、种类、起止行及层级。`kinds: ["method"]` 保留方法及祖先。`declarations` 是全文件声明总数 |
 | `get_symbol_at` | 某行某列是什么符号、这个名字解析到哪个声明 | `file`、`line`、`column`（1-based） |
 | `find_references` | 谁引用 / 调用 / 继承 / 构造 / 注解了 X | `name`、`container`、`file`+`line`；返回 `references`（带 `confidence`）、`files`、`filesList`、`typeMentions`、`otherDeclarations` |
@@ -203,7 +208,7 @@ npm run verify
 - **定位失败**　文件头、方法之间的空行、名称与位置矛盾或重名时，先看 `error`、`hint` 和至多 8 个 `candidates`。优先同名和附近的声明，指定文件后只在该文件建议。不会自动改读候选。`total` 仅统计原条件的匹配数，零匹配时仍可能有建议。多源项目遇到重名路径请使用返回的绝对路径。
 - **同名方法**　候选的 `hasBody: true` 表示语法树发现方法体，`false` 表示仅声明，缺失表示无法确认。就绪索引中同名同类的匹配仅有一个带方法体且其余均为声明时，预算允许就附 `retry`。核对接收者和签名后可直接传给 `read_symbol`。它仍会校验定位和文件哈希。接口默认方法也可以有方法体，实际调用目标需要结合调用方和绑定配置判断。
 - **直接调用**　`includeCalls` 默认关闭，只对函数、方法和构造器生效。`calls.targets` 给出完整声明静态推断的直接下游，最多 8 个，每个目标至多 3 个 `via` 调用点。调用点的行列属于当前 `symbol.file`，各有 `confidence`。即使源码被截断，调用点也可能在片段外。`calls.truncated` 和 `calls.reasons` 独立报告图上限（`graphLimit`，含最多解析 64 个调用点）和输出预算（`maxChars`）。空列表不能排除未解析的调用。
-- **文本搜索**　`search_text` 按文件清单顺序扫描 UTF-8 文本，不建全文库。单行字面量最长 256 个字符，默认忽略大小写，每行仅返回首次命中的行列和片段。可用 `paths` 限目录或文件，`extensions` 如 `["sql","yml"]`。默认 30 行命中，上限 200 行。前后文 `context` 各 0–5 行。每次最多检查 5000 个文件或读取 64 MiB，`scanned` 为检查数，`skipped` 记录跳过原因，`reasons` 标注 `limit`、`maxChars`、`scanBudget` 或 `lineClipped`。结果不承诺全库命中总数。
+- **文本搜索**　`search_text` 按文件清单顺序扫描 UTF-8 文本，不建全文库。单行字面量最长 256 个字符，默认忽略大小写，每行仅返回首次命中的行列和片段。可用 `paths` 限目录或文件（必须是真实存在的目录/文件前缀，不是 glob；多源相对路径应用到每个源根，`<源文件夹名>/<子路径>` 或绝对路径只选一个源根），`extensions` 如 `["sql","yml"]`。默认 30 行命中，上限 200 行。前后文 `context` 各 0–5 行。每次最多检查 5000 个文件或读取 64 MiB，`scanned` 为实际读取检查数，`skipped` 记录跳过原因，`reasons` 标注 `limit`、`maxChars`、`scanBudget` 或 `lineClipped`。结果不承诺全库命中总数。零命中时附 `hint` 给出下一步建议（路径修正、放宽 `paths`、缩短字面量或改用 `search_symbol`/`search_docs` 等）；若 `paths` 连一个已索引文件都没匹配到（`pathMiss: true`），`hint` 会明确提示检查 `paths` 而非当作“索引里没有该词”。`pathMiss` 不设置 `truncated`，提示也不会把结果撑超 `maxChars`。
 - **搜索限幅**　`search_text` 将整数 `context` 限定为 0–5，将过大的 `limit` 和 `maxChars` 分别限制到 200、24000。`adjusted` 只记录调整过的参数及生效值。上下文还受文件边界与字符预算约束。非整数、非正 `limit` 或小于 512 的字符预算仍会被拒绝。
 - **输出体积**　`read_symbol` 和 `search_text` 每次默认限制为 8000 个字符，`maxChars` 可选 512–24000，按紧凑 JSON 的 UTF-16 长度计算，包含元数据、转义和附带的调用关系。结果被截断时优先缩小范围。`search_symbol` / `search_docs` 保留约 12k 字符的列表预算。
 - **调用与证据**　`maxNodes` 含根、递归叶和文件级节点，默认 200，上限 1000。每个 `via` 调用点有 `confidence`。静态推断无法确认运行时分派。外部基类缺失可能导致链路不完整，特别是 medium / low 的关系要核实。留意 `index.partial`（仍在索引）和 `index.stale`（清单较久未刷新）。
@@ -314,6 +319,14 @@ zcode plugins install zcode-code-index@zcode-code-index-marketplace --scope user
 - **权限与开关**：索引按项目开关（默认开启），可随时在索引管理关闭；关闭后工具返回 disabled，hooks 停止提示。
 
 ## 版本更新
+
+### 0.11.0
+
+- `search_text` 空结果自恢复：区分 `paths` 未匹配任何已索引文件（返回 `pathMiss: true`）与真实空结果、扩展名过滤无文件、预算截断，并附带具体 `hint`（含多根 `<源文件夹名>/<子路径>` 说明），避免一次路径写错被误判为“索引无数据”后弃用索引。
+- 主动使用引导补强：SessionStart 提示空结果先看 `hint`；`UserPromptSubmit` 新增“去掉/下线/删除的收益与影响”类问题识别并给出 `find_references` + `search_docs` 引导；skill 增加收益影响面与 `pathMiss` 处理说明。
+- hooks 覆盖 `Bash` 内的宽泛 `grep`/`rg`/`find` 与大输出转存提醒，同时排除单文件、stdin 管道过滤和未索引目录。新增独立打包的轻量入口 `hook.mjs`（不加载 MCP SDK），Bash hook 直连 Node 并对普通命令快速退出，避免给每条 shell 命令增加多层 shell 包装开销。
+- 使用分析新增 `pathMiss` 结果分类（与 `empty` 分列、不计命中）和“首查空结果后的同轮行为”（再查比例、后续命中、未再查索引轮次），沿用原表结构与匿名轮次键，不保存路径、hint 或查询内容。
+- 沿用索引格式 4，升级无需重建索引。
 
 ### 0.10.0
 

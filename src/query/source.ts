@@ -269,7 +269,7 @@ function snippet(hit: TextHit, text: string, start: number, end: number, context
 /** Literal search, first occurrence per line. Stop on a result or scan cap, without claiming a total. */
 export async function scanText(
   pipeline: IndexPipeline, index: object, include: (path: string) => boolean,
-  input: TextOptions & Required<Pick<TextOptions, "context" | "limit" | "maxChars">> & { adjusted?: Record<string, number> },
+  input: TextOptions & Required<Pick<TextOptions, "context" | "limit" | "maxChars">> & { adjusted?: Record<string, number>; pathFilter?: boolean },
 ) {
   const { maxChars, limit, context } = input;
   const extensions = input.extensions?.map((ext) => "." + ext.replace(/^\./, "").toLowerCase());
@@ -277,13 +277,17 @@ export async function scanText(
   const matches: TextHit[] = [];
   const skipped: Record<string, number> = {};
   const reasons = new Set<string>();
+  let pathFiles = 0;
   let scanned = 0;
   let bytes = 0;
   let used = 0;
   const metadata = () => ({ index, scanned, skipped, ...(input.adjusted && { adjusted: input.adjusted }), truncated: reasons.size > 0, reasons: [...reasons] });
-  const result = () => ({ ...metadata(), matches });
+  const extras: { pathMiss?: true; hint?: string } = {};
+  const result = () => ({ ...metadata(), ...extras, matches });
   scan: for (const file of pipeline.listFiles()) {
-    if (!include(file) || (extensions?.length && !extensions.some((ext) => file.toLowerCase().endsWith(ext)))) continue;
+    if (!include(file)) continue;
+    pathFiles++;
+    if (extensions?.length && !extensions.some((ext) => file.toLowerCase().endsWith(ext))) continue;
     if (scanned >= MAX_SCAN_FILES || bytes >= MAX_SCAN_BYTES) {
       reasons.add("scanBudget");
       break;
@@ -348,9 +352,60 @@ export async function scanText(
       line++;
     }
   }
+  if (!matches.length) {
+    const pathFilter = input.pathFilter === true;
+    if (pathFiles === 0 && pathFilter) extras.pathMiss = true;
+    const hint = emptyTextHint(input, pathFilter, index, pathFiles, scanned, reasons);
+    if (hint) extras.hint = hint;
+  }
   while (matches.length && size(result()) > maxChars) {
     matches.pop();
     reasons.add("maxChars");
   }
+  if (size(result()) <= maxChars) return result();
+  // A hint never justifies exceeding a tight budget on an otherwise empty result.
+  delete extras.hint;
   return size(result()) <= maxChars ? result() : tooSmall;
+}
+
+function rootLabels(index: object): string[] {
+  const roots = (index as { roots?: unknown }).roots;
+  if (!Array.isArray(roots)) return [];
+  return roots.filter((r): r is string => typeof r === "string").map((r) => r.replace(/\\/g, "/").replace(/\/+$/, "").split("/").pop() || r);
+}
+
+/** Actionable next step for a 0-match response, distinguishing wrong `paths` from a real literal miss. */
+function emptyTextHint(
+  input: TextOptions, pathFilter: boolean, index: object, pathFiles: number, scanned: number, reasons: Set<string>,
+): string | undefined {
+  const partial = (index as { partial?: boolean; filesPending?: number }).partial ? " Index is partial (filesPending > 0); retry or check index_status." : "";
+  if (reasons.has("maxChars")) {
+    return "Matches were found but exceed maxChars; raise maxChars or omit context.";
+  }
+  if (pathFiles === 0 && pathFilter) {
+    const labels = rootLabels(index);
+    const multi = labels.length > 1
+      ? ` Multi-root relative paths apply to every root; target one root with <folder>/<subpath> (folders: ${labels.join(", ")}) or an absolute path.`
+      : "";
+    return `paths matched 0 indexed files: each entry must be an existing directory/file prefix (not a glob or guessed folder), and ignored files are not listed.${multi} Retry without paths or locate real folders with search_file.${partial}`;
+  }
+  if (pathFiles > 0 && scanned === 0 && input.extensions?.length) {
+    return `paths matched ${pathFiles} files, but extensions matched none. Drop extensions or check file suffixes.`;
+  }
+  if (scanned === 0) {
+    return `Index lists no matching files to scan; check index.partial/filesPending or index_status.${partial}`;
+  }
+  if (reasons.has("scanBudget")) {
+    return `Scanned ${scanned} files without a match before hitting the scan budget (coverage incomplete). Narrow with a known paths prefix or extensions, or use search_symbol for declarations.`;
+  }
+  const parts: string[] = [];
+  if (/^[\w$.]{2,80}$/.test(input.query) && /[A-Za-z_]/.test(input.query)) {
+    parts.push("If looking for a code declaration or its callers, prefer search_symbol or find_references");
+  } else if (input.query.trim().length > 12 || /\s/.test(input.query.trim())) {
+    parts.push("Try a shorter distinctive substring; for Markdown docs/headings use search_docs with keywords");
+  }
+  if (input.caseSensitive) parts.push("caseSensitive is on; retry with default case-insensitive matching");
+  if (pathFilter) parts.push(`scanned ${scanned} files under paths; omit or widen paths to cover the whole workspace`);
+  if (!parts.length) parts.push("No literal match in scanned files; try a shorter fragment or check index.partial");
+  return parts.slice(0, 2).join("; ") + "." + partial;
 }

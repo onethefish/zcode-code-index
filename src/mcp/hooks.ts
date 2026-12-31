@@ -32,8 +32,14 @@ const DOC_PROMPT_TRIGGERS =
 const FLOW_PROMPT_TRIGGERS =
   /(?:执行|处理|业务|调用|审核|审批|运行)(?:的)?(?:流程|链路)|(?:梳理|分析|追踪|解释|看看|了解)[^。！？\n]{1,60}(?:链路|流程)|[\p{L}\d]{2}(?:如何|怎么|怎样)(?:执行|处理|流转|运行)(?:的|起来|[?？。！]|$)|\b(?:execution flow|trace the flow|call path)\b/iu;
 
+/** Benefit/impact analysis of removing or retiring something ("去掉底部页签的动态分析下收益"). */
+const IMPACT_PROMPT_TRIGGERS =
+  /(?:去掉|移除|删除|删掉|下线|砍掉|废弃|停用)[^。！？\n]{0,40}(?:收益|影响面|影响范围|代价|影响|改动范围)|(?:收益|影响面|影响范围|代价|改动范围)[^。！？\n]{0,40}(?:去掉|移除|删除|删掉|下线|砍掉|废弃|停用)/;
+
 const TOOL_POINTER =
-  "Reuse evidence. Try search_symbol, search_file, search_text or search_docs before shell searches. Use read_symbol with includeCalls for a method and its callees. " +
+  "Reuse evidence. Try search_symbol, search_file, search_text or search_docs before shell searches. " +
+  "On an empty index result follow its hint once (check paths/pathMiss) before switching to shell grep. " +
+  "Use read_symbol with includeCalls for a method and its callees. " +
   "If delegating, pass concrete paths and line ranges and one gap. Avoid repeating the child's investigation. code-index-explorer is optional. Explore child sessions cannot call code-index tools.";
 
 /** The plugin's own read-only exploration subagent: bare alias and canonical plugin-qualified name. */
@@ -118,11 +124,13 @@ export async function runHook(
     } else if (payload) {
       const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
       if (prompt) {
-        const flow = FLOW_PROMPT_TRIGGERS.test(prompt.replace(/(?<=\p{Script=Han})[ \t]+(?=\p{Script=Han})/gu, ""));
+        const compact = prompt.replace(/(?<=\p{Script=Han})[ \t]+(?=\p{Script=Han})/gu, "");
+        const flow = FLOW_PROMPT_TRIGGERS.test(compact);
+        const impact = IMPACT_PROMPT_TRIGGERS.test(compact);
         const symbols = SYMBOL_PROMPT_TRIGGERS.test(prompt) || flow;
         const docs = DOC_PROMPT_TRIGGERS.test(prompt);
-        if (!disabled && (symbols || docs)) context = promptContext(project, dataDir, symbols, docs, flow);
-        const question: Question = flow ? "flow" : docs ? "docs" : !symbols ? "other"
+        if (!disabled && (symbols || docs || impact)) context = promptContext(project, dataDir, symbols, docs, flow, impact);
+        const question: Question = flow ? "flow" : docs ? "docs" : impact ? "reference" : !symbols ? "other"
           : REFERENCE_PROMPT.test(prompt) ? "reference" : "definition";
         recordHook(dataDir, payload, "prompt", !disabled, !!context, question);
       }
@@ -149,6 +157,8 @@ function toolHookOutput(
   const project = resolveProjectForRoot(cwd, dataDir);
   const sessionId = readSessionId(payload, env);
   const toolInput = payload.toolInput ?? payload.tool_input;
+  // Cheap early exit for ordinary shell commands before touching project/SQLite state.
+  if (isShellTool(toolName) && !looksLikeShellSearch(toolInput)) return undefined;
   const dispatch = isIndexExplorerDispatch(toolName, toolInput);
   const known = HOST_TOOLS.get(toolName) ?? (INDEX_TOOL_NAMES.has(toolName) ? toolName : undefined);
   if (kind === "pre-tool" && (known || dispatch)) {
@@ -213,9 +223,12 @@ function toolHookOutput(
   }
 
   if (known) return undefined;
-  const broad = detectBroadTool(toolName, toolInput, cwd);
+  const response = payload.toolResponse ?? payload.tool_response;
+  const shellLarge = isShellTool(toolName) && isLargeSearchResult(toolName, response);
+  // Oversized persisted shell output is evidence of breadth even on explicit multi-file targets.
+  const broad = detectBroadTool(toolName, toolInput, cwd) ?? (shellLarge ? { kind: "grep" as const, label: "Shell text" } : undefined);
   if (!broad) return undefined;
-  const largeResult = isLargeSearchResult(toolName, payload.toolResponse ?? payload.tool_response);
+  const largeResult = shellLarge || isLargeSearchResult(toolName, response);
   const reminder = updateWatchState(dataDir, sessionId, (state) => {
     if (!state.reminderShown && (state.consecutiveSearchCalls >= REMIND_AFTER_MISSES || largeResult)) {
       state.reminderShown = true;
@@ -246,16 +259,18 @@ function sessionContext(project: ResolvedProject, dataDir: string | undefined): 
   return `[code-index] ${state} ${TOOL_POINTER}`;
 }
 
-function promptContext(project: ResolvedProject, dataDir: string, symbols: boolean, docs: boolean, flow: boolean): string {
+function promptContext(project: ResolvedProject, dataDir: string, symbols: boolean, docs: boolean, flow: boolean, impact = false): string {
   const parts = ["[code-index]"];
   const hint = indexHint(project, dataDir);
   if (hint) parts.push(hint);
   if (flow) {
     parts.push("Reuse evidence. Find entry via search_symbol/search_text. Outline via get_file_structure. Trace via analyze_calls depth 1. Verify via read_symbol + includeCalls or Read offset/limit. Stop once the main path is clear. Cite file:line.");
+  } else if (impact) {
+    parts.push("Impact/removal analysis: map consumers and writers with find_references, entries with search_symbol, design contracts with search_docs; verify sites with read_symbol or bounded Read offset/limit before estimating scope. Cite file:line.");
   } else if (symbols) {
     parts.push("Try search_symbol for definitions, find_references for usages, shallow analyze_calls for calls or read_symbol with includeCalls for source + callees. Stop when answered.");
   }
-  if (docs) parts.push("Use search_docs for sections and lines.");
+  if (docs && !impact) parts.push("Use search_docs for sections and lines.");
   parts.push("If delegating, share evidence and a distinct gap.");
   return parts.join(" ");
 }
@@ -292,11 +307,23 @@ function isIndexExplorerSubagentInput(input: Record<string, unknown>): boolean {
   return subtype === INDEX_EXPLORER_AGENT_NAME || subtype === INDEX_EXPLORER_AGENT_CANONICAL_NAME;
 }
 
+function isShellTool(toolName: string): boolean {
+  return toolName === "Bash" || toolName === "Shell";
+}
+
+/** Cheap pre-filter run before project resolution so ordinary Bash commands cost almost nothing. */
+function looksLikeShellSearch(toolInput: unknown): boolean {
+  const input = asRecord(toolInput);
+  const command = typeof input?.command === "string" ? input.command : "";
+  return /\b(?:grep|rg|find)\b/.test(command);
+}
+
 function detectBroadTool(toolName: string, toolInput: unknown, cwd: string): BroadTool | undefined {
   if (toolName === "Grep" || toolName === "Glob") {
     if (!isBroadSearchScope(toolInput, cwd)) return undefined;
     return { kind: toolName === "Grep" ? "grep" : "glob", label: toolName };
   }
+  if (isShellTool(toolName)) return detectShellSearch(toolInput, cwd);
   if (toolName === "Explore") return { kind: "explore", label: "Explore" };
   if (isAgentTool(toolName)) {
     const input = asRecord(toolInput);
@@ -304,6 +331,198 @@ function detectBroadTool(toolName: string, toolInput: unknown, cwd: string): Bro
     if (subtype === "explore") return { kind: "explore", label: "Explore" };
   }
   return undefined;
+}
+
+type ShellSegment = { argv: string[]; piped: boolean };
+
+/** Quote-aware tokenization of command segments split by ;, &&, ||, | and newlines. Never executes anything. */
+function tokenizeShell(command: string): ShellSegment[] {
+  const segments: ShellSegment[] = [];
+  let current: string[] = [];
+  let token = "";
+  let started = false;
+  let quote: "'" | '"' | null = null;
+  let piped = false;
+  let skipNext = false; // redirection target after > / >>
+
+  const pushToken = () => {
+    if (!started) return;
+    if (skipNext) skipNext = false;
+    else current.push(token);
+    token = "";
+    started = false;
+  };
+  const pushSegment = (nextPiped: boolean) => {
+    pushToken();
+    if (current.length) segments.push({ argv: current, piped });
+    current = [];
+    piped = nextPiped;
+  };
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else token += ch;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < command.length) {
+      token += command[++i];
+      started = true;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+      else token += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      started = true;
+      continue;
+    }
+    if (ch === " " || ch === "\t" || ch === "\r") {
+      pushToken();
+      continue;
+    }
+    if (ch === "\n" || ch === ";") {
+      pushSegment(false);
+      continue;
+    }
+    if (ch === "|" || ch === "&") {
+      const double = command[i + 1] === ch;
+      if (double) i++;
+      pushSegment(ch === "|" && !double);
+      continue;
+    }
+    if (ch === ">") {
+      pushToken();
+      if (command[i + 1] === ">") i++;
+      skipNext = true;
+      continue;
+    }
+    token += ch;
+    started = true;
+  }
+  pushSegment(false);
+  return segments;
+}
+
+const GREP_VALUE_FLAGS = new Set([
+  "--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context",
+  "--include", "--exclude", "--exclude-dir", "--glob", "--type", "--type-not", "--label",
+]);
+const GREP_VALUE_CHARS = new Set(["e", "f", "m", "A", "B", "C"]);
+const RG_VALUE_FLAGS = new Set([
+  ...GREP_VALUE_FLAGS, "--glob", "--threads", "--colors", "--max-columns", "--max-filesize",
+]);
+const RG_VALUE_CHARS = new Set(["e", "f", "m", "A", "B", "C", "g", "t", "T"]);
+
+/** Recognizes broad filesystem grep/rg/find inside shell commands, ignoring single files and unindexed dirs. */
+function detectShellSearch(toolInput: unknown, cwd: string): BroadTool | undefined {
+  const input = asRecord(toolInput);
+  const command = typeof input?.command === "string" ? input.command : "";
+  if (!/\b(?:grep|rg|find)\b/.test(command)) return undefined;
+  let dir = cwd;
+  for (const { argv, piped } of tokenizeShell(command)) {
+    let index = 0;
+    while (index < argv.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[index]!)) index++;
+    const rawCmd = argv[index];
+    if (!rawCmd) continue;
+    const cmd = (rawCmd.replace(/\\/g, "/").split("/").pop() || rawCmd).replace(/\.exe$/i, "");
+
+    if (cmd === "cd") {
+      const target = argv[index + 1];
+      if (target && !target.startsWith("-") && !target.startsWith("$") && !/[~*?]/.test(target)) {
+        const posix = windowsPosixPath(target);
+        dir = isAbsolutePath(posix) ? resolve(posix) : resolve(dir, posix);
+      }
+      continue;
+    }
+
+    if (cmd === "grep" || cmd === "rg") {
+      const isRg = cmd === "rg";
+      const valueFlags = isRg ? RG_VALUE_FLAGS : GREP_VALUE_FLAGS;
+      const valueChars = isRg ? RG_VALUE_CHARS : GREP_VALUE_CHARS;
+      let recursive = isRg;
+      let patternFromFlag = false;
+      let patternFromFile = false;
+      const positional: string[] = [];
+      for (let i = index + 1; i < argv.length; i++) {
+        const arg = argv[i]!;
+        if (arg === "--") { positional.push(...argv.slice(i + 1)); break; }
+        if (arg.startsWith("--")) {
+          const eq = arg.indexOf("=");
+          const flag = eq >= 0 ? arg.slice(0, eq) : arg;
+          const inline = eq >= 0;
+          if (flag === "--recursive" || flag === "--dereference-recursive") recursive = true;
+          if (flag === "--regexp") patternFromFlag = true;
+          if (flag === "--file") patternFromFile = true;
+          if (!inline && valueFlags.has(flag)) i++;
+          continue;
+        }
+        if (arg.startsWith("-") && arg.length > 1) {
+          for (let j = 1; j < arg.length; j++) {
+            const c = arg[j]!;
+            if (!isRg && (c === "r" || c === "R")) recursive = true;
+            if (c === "e") patternFromFlag = true;
+            if (c === "f") patternFromFile = true;
+            if (valueChars.has(c)) {
+              if (j + 1 >= arg.length) i++;
+              break;
+            }
+          }
+          continue;
+        }
+        positional.push(arg);
+      }
+      const targets = patternFromFlag || patternFromFile ? positional : positional.slice(1);
+      // A piped grep/rg with no explicit file target filters stdin, not the workspace.
+      if (piped && targets.length === 0) continue;
+      if (!recursive && targets.length === 0) continue;
+      const scope = targets.length ? targets : ["."];
+      if (hasBroadTarget(scope, dir)) {
+        return { kind: "grep", label: isRg ? "Shell rg" : "Shell grep" };
+      }
+      continue;
+    }
+
+    if (cmd === "find") {
+      const starts: string[] = [];
+      for (let i = index + 1; i < argv.length; i++) {
+        const arg = argv[i]!;
+        if (i === index + 1 && (arg === "-H" || arg === "-L" || arg === "-P")) continue;
+        if (arg.startsWith("-") || arg === "!" || arg === "(" || arg === "\\(") break;
+        starts.push(arg);
+      }
+      if (hasBroadTarget(starts.length ? starts : ["."], dir)) {
+        return { kind: "glob", label: "Shell find" };
+      }
+    }
+  }
+  return undefined;
+}
+
+function windowsPosixPath(path: string): string {
+  if (process.platform === "win32" && /^\/[A-Za-z]\//.test(path)) {
+    return `${path[1]!.toUpperCase()}:/${path.slice(3)}`;
+  }
+  return path;
+}
+
+function hasBroadTarget(targets: string[], dir: string): boolean {
+  for (const raw of targets) {
+    if (!raw || raw === "-") continue;
+    const target = windowsPosixPath(raw);
+    if (isUnindexedDir(target)) continue;
+    const abs = isAbsolutePath(target) ? resolve(target) : resolve(dir, target);
+    if (isUnindexedDir(abs)) continue;
+    const st = statSync(abs, { throwIfNoEntry: false });
+    if (st?.isFile()) continue;
+    if (st?.isDirectory()) return true;
+    if (target.includes("*") || target.includes("?")) return true;
+  }
+  return false;
 }
 
 /** A single-file search is narrow; workspace-wide or directory-wide searches are broad. */
@@ -333,6 +552,13 @@ function isUnindexedDir(pathText: string): boolean {
 }
 
 function isLargeSearchResult(toolName: string, response: unknown): boolean {
+  if (isShellTool(toolName)) {
+    const record = asRecord(response);
+    const text = typeof response === "string" ? response
+      : typeof record?.output === "string" ? record.output
+      : typeof record?.stdout === "string" ? record.stdout : "";
+    return text.includes("<persisted-output>") || text.includes("Output too large");
+  }
   if (toolName !== "Grep" && toolName !== "Glob") return false;
   const record = findResponseRecord(response);
   if (!record) return false;
@@ -357,7 +583,9 @@ function broadReminder(broad: BroadTool, phase: "pre" | "post", largeResult: boo
   const what = broad.kind === "explore" ? "Explore dispatch" : `${broad.label} search`;
   const when = indexCalls ? "since your last index query" : "before an index query";
   const note = broad.kind === "explore" ? " Explore child sessions cannot call code-index tools. Pass known ranges." : "";
-  const action = phase === "post" && largeResult ? " touched many files" : "";
+  const action = phase === "post" && largeResult
+    ? (broad.label.startsWith("Shell") ? " produced oversized output" : " touched many files")
+    : "";
   return `[code-index] A broad ${what}${action} ${when}. Reuse results. Fill gaps with search_symbol, find_references, read_symbol, search_file, search_text or search_docs.${note}`;
 }
 

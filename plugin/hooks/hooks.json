@@ -35,6 +35,17 @@
             "onError": "allow"
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hook.mjs\" pre-tool || sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" advise-tool-pre",
+            "timeoutMs": 3000,
+            "onError": "allow"
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -45,6 +56,17 @@
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" advise-tool-post || \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" advise-tool-post",
             "timeoutMs": 5000,
+            "onError": "allow"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hook.mjs\" post-tool || sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" advise-tool-post",
+            "timeoutMs": 3000,
             "onError": "allow"
           }
         ]

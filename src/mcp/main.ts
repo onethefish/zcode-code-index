@@ -133,11 +133,11 @@ async function serve(): Promise<void> {
     {
       title: "Search Project Text",
       description:
-        "Literal search of listed UTF-8 files including strings, config, SQL and UI files. Returns first hit per line with 1-based line/column. Up to 5000 files or 64 MiB. Check skipped, truncated and reasons. Narrow with paths or extensions.",
+        "Literal search of listed UTF-8 files including strings, config, SQL, UI labels and code text. Returns first hit per line with 1-based line/column. Up to 5000 files or 64 MiB. paths are existing file/directory prefixes (relative to each root), not globs. On empty matches, read hint and pathMiss and retry once with corrected/wider paths or search_symbol before falling back to shell grep.",
       annotations: readOnly,
       inputSchema: {
         query: z.string().min(1).max(256).describe("Single-line literal, without regex syntax."),
-        paths: z.array(z.string().min(1)).max(100).optional().describe("File or directory prefixes. Relative paths apply to every root."),
+        paths: z.array(z.string().min(1)).max(100).optional().describe("File or directory prefixes. Relative paths apply to every root; <source folder>/<subpath> or an absolute path selects one multi-root source."),
         extensions: z.array(z.string().regex(/^\.?[\w-]+(?:\.[\w-]+)*$/)).max(64).optional().describe("File extensions, e.g. ['sql','vue','yml']."),
         caseSensitive: z.boolean().optional().describe("Default false."),
         limit: z.number().int().positive().optional().describe("Maximum matching lines, default 30, capped at 200."),

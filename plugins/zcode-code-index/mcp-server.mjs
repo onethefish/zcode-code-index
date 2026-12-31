@@ -33849,7 +33849,7 @@ function classify(tool, value, failed = false) {
     case "search_symbol":
       return matches(result.symbols);
     case "search_text":
-      return matches(result.matches);
+      return result.pathMiss === true ? "pathMiss" : matches(result.matches);
     case "search_docs":
       return matches(result.matches) === "empty" && matches(result.partialMatches) === "hit" ? "partialMatch" : matches(result.matches);
     case "get_file_structure":
@@ -34378,7 +34378,8 @@ ${resolved.roots.join("\n")}`;
 var SYMBOL_PROMPT_TRIGGERS = /(定义|在哪(声明|定义|实现|用到)|谁(调用|使用|引用|实现|继承)|调用(链|关系|者|树|图|栈)|被谁调用|引用|实现类|子类|父类|继承|符号|跳转|大纲|函数结构|类结构|依赖关系|\b(definition|defined|declare[ds]?|where is|who calls?|callers?|callee|call[- ]?(chain|graph|hierarch|tree|stack)|references?|usages?|us(es|ed by)|implements|extends|subclass|inherit|symbol|outline|go to)\b)/i;
 var DOC_PROMPT_TRIGGERS = /(文档|需求|prd|readme|规范|设计稿|设计文档|说明文档|方案文档|需求文档|研发文档|接口文档|wiki|\b(docs?|documentation|requirements?|specs?|design[- ]docs?|readme)\b)/i;
 var FLOW_PROMPT_TRIGGERS = /(?:执行|处理|业务|调用|审核|审批|运行)(?:的)?(?:流程|链路)|(?:梳理|分析|追踪|解释|看看|了解)[^。！？\n]{1,60}(?:链路|流程)|[\p{L}\d]{2}(?:如何|怎么|怎样)(?:执行|处理|流转|运行)(?:的|起来|[?？。！]|$)|\b(?:execution flow|trace the flow|call path)\b/iu;
-var TOOL_POINTER = "Reuse evidence. Try search_symbol, search_file, search_text or search_docs before shell searches. Use read_symbol with includeCalls for a method and its callees. If delegating, pass concrete paths and line ranges and one gap. Avoid repeating the child's investigation. code-index-explorer is optional. Explore child sessions cannot call code-index tools.";
+var IMPACT_PROMPT_TRIGGERS = /(?:去掉|移除|删除|删掉|下线|砍掉|废弃|停用)[^。！？\n]{0,40}(?:收益|影响面|影响范围|代价|影响|改动范围)|(?:收益|影响面|影响范围|代价|改动范围)[^。！？\n]{0,40}(?:去掉|移除|删除|删掉|下线|砍掉|废弃|停用)/;
+var TOOL_POINTER = "Reuse evidence. Try search_symbol, search_file, search_text or search_docs before shell searches. On an empty index result follow its hint once (check paths/pathMiss) before switching to shell grep. Use read_symbol with includeCalls for a method and its callees. If delegating, pass concrete paths and line ranges and one gap. Avoid repeating the child's investigation. code-index-explorer is optional. Explore child sessions cannot call code-index tools.";
 var INDEX_EXPLORER_AGENT_NAME = "code-index-explorer";
 var INDEX_EXPLORER_AGENT_CANONICAL_NAME = "zcode-code-index:code-index-explorer";
 var INDEX_TOOL_NAMES = /* @__PURE__ */ new Set([...TOOLS, "index_status"]);
@@ -34421,11 +34422,13 @@ async function runHook(kind, streams, env = process.env) {
     } else if (payload) {
       const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
       if (prompt) {
-        const flow = FLOW_PROMPT_TRIGGERS.test(prompt.replace(new RegExp("(?<=\\p{Script=Han})[ \\t]+(?=\\p{Script=Han})", "gu"), ""));
+        const compact = prompt.replace(new RegExp("(?<=\\p{Script=Han})[ \\t]+(?=\\p{Script=Han})", "gu"), "");
+        const flow = FLOW_PROMPT_TRIGGERS.test(compact);
+        const impact = IMPACT_PROMPT_TRIGGERS.test(compact);
         const symbols = SYMBOL_PROMPT_TRIGGERS.test(prompt) || flow;
         const docs = DOC_PROMPT_TRIGGERS.test(prompt);
-        if (!disabled && (symbols || docs)) context = promptContext(project, dataDir, symbols, docs, flow);
-        const question = flow ? "flow" : docs ? "docs" : !symbols ? "other" : REFERENCE_PROMPT.test(prompt) ? "reference" : "definition";
+        if (!disabled && (symbols || docs || impact)) context = promptContext(project, dataDir, symbols, docs, flow, impact);
+        const question = flow ? "flow" : docs ? "docs" : impact ? "reference" : !symbols ? "other" : REFERENCE_PROMPT.test(prompt) ? "reference" : "definition";
         recordHook(dataDir, payload, "prompt", !disabled, !!context, question);
       }
     }
@@ -34443,6 +34446,7 @@ function toolHookOutput(kind, payload, cwd, dataDir, env) {
   const project = resolveProjectForRoot(cwd, dataDir);
   const sessionId = readSessionId(payload, env);
   const toolInput = payload.toolInput ?? payload.tool_input;
+  if (isShellTool(toolName) && !looksLikeShellSearch(toolInput)) return void 0;
   const dispatch = isIndexExplorerDispatch(toolName, toolInput);
   const known = HOST_TOOLS.get(toolName) ?? (INDEX_TOOL_NAMES.has(toolName) ? toolName : void 0);
   if (kind === "pre-tool" && (known || dispatch)) {
@@ -34494,9 +34498,11 @@ function toolHookOutput(kind, payload, cwd, dataDir, env) {
     return output2;
   }
   if (known) return void 0;
-  const broad = detectBroadTool(toolName, toolInput, cwd);
+  const response = payload.toolResponse ?? payload.tool_response;
+  const shellLarge = isShellTool(toolName) && isLargeSearchResult(toolName, response);
+  const broad = detectBroadTool(toolName, toolInput, cwd) ?? (shellLarge ? { kind: "grep", label: "Shell text" } : void 0);
   if (!broad) return void 0;
-  const largeResult = isLargeSearchResult(toolName, payload.toolResponse ?? payload.tool_response);
+  const largeResult = shellLarge || isLargeSearchResult(toolName, response);
   const reminder = updateWatchState(dataDir, sessionId, (state) => {
     if (!state.reminderShown && (state.consecutiveSearchCalls >= REMIND_AFTER_MISSES || largeResult)) {
       state.reminderShown = true;
@@ -34522,16 +34528,18 @@ function sessionContext(project, dataDir) {
   const state = indexHint(project, dataDir) ?? "Workspace index is available.";
   return `[code-index] ${state} ${TOOL_POINTER}`;
 }
-function promptContext(project, dataDir, symbols, docs, flow) {
+function promptContext(project, dataDir, symbols, docs, flow, impact = false) {
   const parts2 = ["[code-index]"];
   const hint = indexHint(project, dataDir);
   if (hint) parts2.push(hint);
   if (flow) {
     parts2.push("Reuse evidence. Find entry via search_symbol/search_text. Outline via get_file_structure. Trace via analyze_calls depth 1. Verify via read_symbol + includeCalls or Read offset/limit. Stop once the main path is clear. Cite file:line.");
+  } else if (impact) {
+    parts2.push("Impact/removal analysis: map consumers and writers with find_references, entries with search_symbol, design contracts with search_docs; verify sites with read_symbol or bounded Read offset/limit before estimating scope. Cite file:line.");
   } else if (symbols) {
     parts2.push("Try search_symbol for definitions, find_references for usages, shallow analyze_calls for calls or read_symbol with includeCalls for source + callees. Stop when answered.");
   }
-  if (docs) parts2.push("Use search_docs for sections and lines.");
+  if (docs && !impact) parts2.push("Use search_docs for sections and lines.");
   parts2.push("If delegating, share evidence and a distinct gap.");
   return parts2.join(" ");
 }
@@ -34564,11 +34572,20 @@ function isIndexExplorerSubagentInput(input2) {
   const subtype = typeof input2.subagent_type === "string" ? input2.subagent_type.trim().toLowerCase() : "";
   return subtype === INDEX_EXPLORER_AGENT_NAME || subtype === INDEX_EXPLORER_AGENT_CANONICAL_NAME;
 }
+function isShellTool(toolName) {
+  return toolName === "Bash" || toolName === "Shell";
+}
+function looksLikeShellSearch(toolInput) {
+  const input2 = asRecord(toolInput);
+  const command = typeof input2?.command === "string" ? input2.command : "";
+  return /\b(?:grep|rg|find)\b/.test(command);
+}
 function detectBroadTool(toolName, toolInput, cwd) {
   if (toolName === "Grep" || toolName === "Glob") {
     if (!isBroadSearchScope(toolInput, cwd)) return void 0;
     return { kind: toolName === "Grep" ? "grep" : "glob", label: toolName };
   }
+  if (isShellTool(toolName)) return detectShellSearch(toolInput, cwd);
   if (toolName === "Explore") return { kind: "explore", label: "Explore" };
   if (isAgentTool(toolName)) {
     const input2 = asRecord(toolInput);
@@ -34576,6 +34593,202 @@ function detectBroadTool(toolName, toolInput, cwd) {
     if (subtype === "explore") return { kind: "explore", label: "Explore" };
   }
   return void 0;
+}
+function tokenizeShell(command) {
+  const segments = [];
+  let current = [];
+  let token = "";
+  let started = false;
+  let quote = null;
+  let piped = false;
+  let skipNext = false;
+  const pushToken = () => {
+    if (!started) return;
+    if (skipNext) skipNext = false;
+    else current.push(token);
+    token = "";
+    started = false;
+  };
+  const pushSegment = (nextPiped) => {
+    pushToken();
+    if (current.length) segments.push({ argv: current, piped });
+    current = [];
+    piped = nextPiped;
+  };
+  for (let i2 = 0; i2 < command.length; i2++) {
+    const ch = command[i2];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else token += ch;
+      continue;
+    }
+    if (ch === "\\" && i2 + 1 < command.length) {
+      token += command[++i2];
+      started = true;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+      else token += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      started = true;
+      continue;
+    }
+    if (ch === " " || ch === "	" || ch === "\r") {
+      pushToken();
+      continue;
+    }
+    if (ch === "\n" || ch === ";") {
+      pushSegment(false);
+      continue;
+    }
+    if (ch === "|" || ch === "&") {
+      const double = command[i2 + 1] === ch;
+      if (double) i2++;
+      pushSegment(ch === "|" && !double);
+      continue;
+    }
+    if (ch === ">") {
+      pushToken();
+      if (command[i2 + 1] === ">") i2++;
+      skipNext = true;
+      continue;
+    }
+    token += ch;
+    started = true;
+  }
+  pushSegment(false);
+  return segments;
+}
+var GREP_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  "--regexp",
+  "--file",
+  "--max-count",
+  "--after-context",
+  "--before-context",
+  "--context",
+  "--include",
+  "--exclude",
+  "--exclude-dir",
+  "--glob",
+  "--type",
+  "--type-not",
+  "--label"
+]);
+var GREP_VALUE_CHARS = /* @__PURE__ */ new Set(["e", "f", "m", "A", "B", "C"]);
+var RG_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  ...GREP_VALUE_FLAGS,
+  "--glob",
+  "--threads",
+  "--colors",
+  "--max-columns",
+  "--max-filesize"
+]);
+var RG_VALUE_CHARS = /* @__PURE__ */ new Set(["e", "f", "m", "A", "B", "C", "g", "t", "T"]);
+function detectShellSearch(toolInput, cwd) {
+  const input2 = asRecord(toolInput);
+  const command = typeof input2?.command === "string" ? input2.command : "";
+  if (!/\b(?:grep|rg|find)\b/.test(command)) return void 0;
+  let dir = cwd;
+  for (const { argv, piped } of tokenizeShell(command)) {
+    let index = 0;
+    while (index < argv.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[index])) index++;
+    const rawCmd = argv[index];
+    if (!rawCmd) continue;
+    const cmd = (rawCmd.replace(/\\/g, "/").split("/").pop() || rawCmd).replace(/\.exe$/i, "");
+    if (cmd === "cd") {
+      const target = argv[index + 1];
+      if (target && !target.startsWith("-") && !target.startsWith("$") && !/[~*?]/.test(target)) {
+        const posix2 = windowsPosixPath(target);
+        dir = isAbsolutePath(posix2) ? resolve2(posix2) : resolve2(dir, posix2);
+      }
+      continue;
+    }
+    if (cmd === "grep" || cmd === "rg") {
+      const isRg = cmd === "rg";
+      const valueFlags = isRg ? RG_VALUE_FLAGS : GREP_VALUE_FLAGS;
+      const valueChars = isRg ? RG_VALUE_CHARS : GREP_VALUE_CHARS;
+      let recursive2 = isRg;
+      let patternFromFlag = false;
+      let patternFromFile = false;
+      const positional = [];
+      for (let i2 = index + 1; i2 < argv.length; i2++) {
+        const arg = argv[i2];
+        if (arg === "--") {
+          positional.push(...argv.slice(i2 + 1));
+          break;
+        }
+        if (arg.startsWith("--")) {
+          const eq = arg.indexOf("=");
+          const flag = eq >= 0 ? arg.slice(0, eq) : arg;
+          const inline = eq >= 0;
+          if (flag === "--recursive" || flag === "--dereference-recursive") recursive2 = true;
+          if (flag === "--regexp") patternFromFlag = true;
+          if (flag === "--file") patternFromFile = true;
+          if (!inline && valueFlags.has(flag)) i2++;
+          continue;
+        }
+        if (arg.startsWith("-") && arg.length > 1) {
+          for (let j = 1; j < arg.length; j++) {
+            const c = arg[j];
+            if (!isRg && (c === "r" || c === "R")) recursive2 = true;
+            if (c === "e") patternFromFlag = true;
+            if (c === "f") patternFromFile = true;
+            if (valueChars.has(c)) {
+              if (j + 1 >= arg.length) i2++;
+              break;
+            }
+          }
+          continue;
+        }
+        positional.push(arg);
+      }
+      const targets = patternFromFlag || patternFromFile ? positional : positional.slice(1);
+      if (piped && targets.length === 0) continue;
+      if (!recursive2 && targets.length === 0) continue;
+      const scope = targets.length ? targets : ["."];
+      if (hasBroadTarget(scope, dir)) {
+        return { kind: "grep", label: isRg ? "Shell rg" : "Shell grep" };
+      }
+      continue;
+    }
+    if (cmd === "find") {
+      const starts = [];
+      for (let i2 = index + 1; i2 < argv.length; i2++) {
+        const arg = argv[i2];
+        if (i2 === index + 1 && (arg === "-H" || arg === "-L" || arg === "-P")) continue;
+        if (arg.startsWith("-") || arg === "!" || arg === "(" || arg === "\\(") break;
+        starts.push(arg);
+      }
+      if (hasBroadTarget(starts.length ? starts : ["."], dir)) {
+        return { kind: "glob", label: "Shell find" };
+      }
+    }
+  }
+  return void 0;
+}
+function windowsPosixPath(path) {
+  if (process.platform === "win32" && /^\/[A-Za-z]\//.test(path)) {
+    return `${path[1].toUpperCase()}:/${path.slice(3)}`;
+  }
+  return path;
+}
+function hasBroadTarget(targets, dir) {
+  for (const raw of targets) {
+    if (!raw || raw === "-") continue;
+    const target = windowsPosixPath(raw);
+    if (isUnindexedDir(target)) continue;
+    const abs = isAbsolutePath(target) ? resolve2(target) : resolve2(dir, target);
+    if (isUnindexedDir(abs)) continue;
+    const st = statSync3(abs, { throwIfNoEntry: false });
+    if (st?.isFile()) continue;
+    if (st?.isDirectory()) return true;
+    if (target.includes("*") || target.includes("?")) return true;
+  }
+  return false;
 }
 function isBroadSearchScope(toolInput, cwd) {
   const input2 = asRecord(toolInput);
@@ -34598,6 +34811,11 @@ function isUnindexedDir(pathText) {
   return pathText.split(/[\\/]+/).filter(Boolean).some((segment) => UNINDEXED_DIRS.has(segment.toLowerCase()));
 }
 function isLargeSearchResult(toolName, response) {
+  if (isShellTool(toolName)) {
+    const record4 = asRecord(response);
+    const text = typeof response === "string" ? response : typeof record4?.output === "string" ? record4.output : typeof record4?.stdout === "string" ? record4.stdout : "";
+    return text.includes("<persisted-output>") || text.includes("Output too large");
+  }
   if (toolName !== "Grep" && toolName !== "Glob") return false;
   const record3 = findResponseRecord(response);
   if (!record3) return false;
@@ -34619,7 +34837,7 @@ function broadReminder(broad, phase, largeResult, indexCalls) {
   const what = broad.kind === "explore" ? "Explore dispatch" : `${broad.label} search`;
   const when = indexCalls ? "since your last index query" : "before an index query";
   const note = broad.kind === "explore" ? " Explore child sessions cannot call code-index tools. Pass known ranges." : "";
-  const action = phase === "post" && largeResult ? " touched many files" : "";
+  const action = phase === "post" && largeResult ? broad.label.startsWith("Shell") ? " produced oversized output" : " touched many files" : "";
   return `[code-index] A broad ${what}${action} ${when}. Reuse results. Fill gaps with search_symbol, find_references, read_symbol, search_file, search_text or search_docs.${note}`;
 }
 function readSessionId(payload, env) {
@@ -45790,13 +46008,17 @@ async function scanText(pipeline, index, include, input2) {
   const matches2 = [];
   const skipped = {};
   const reasons = /* @__PURE__ */ new Set();
+  let pathFiles = 0;
   let scanned = 0;
   let bytes = 0;
   let used = 0;
   const metadata2 = () => ({ index, scanned, skipped, ...input2.adjusted && { adjusted: input2.adjusted }, truncated: reasons.size > 0, reasons: [...reasons] });
-  const result = () => ({ ...metadata2(), matches: matches2 });
+  const extras = {};
+  const result = () => ({ ...metadata2(), ...extras, matches: matches2 });
   scan: for (const file2 of pipeline.listFiles()) {
-    if (!include(file2) || extensions?.length && !extensions.some((ext) => file2.toLowerCase().endsWith(ext))) continue;
+    if (!include(file2)) continue;
+    pathFiles++;
+    if (extensions?.length && !extensions.some((ext) => file2.toLowerCase().endsWith(ext))) continue;
     if (scanned >= MAX_SCAN_FILES || bytes >= MAX_SCAN_BYTES) {
       reasons.add("scanBudget");
       break;
@@ -45860,11 +46082,54 @@ async function scanText(pipeline, index, include, input2) {
       line++;
     }
   }
+  if (!matches2.length) {
+    const pathFilter = input2.pathFilter === true;
+    if (pathFiles === 0 && pathFilter) extras.pathMiss = true;
+    const hint = emptyTextHint(input2, pathFilter, index, pathFiles, scanned, reasons);
+    if (hint) extras.hint = hint;
+  }
   while (matches2.length && size(result()) > maxChars) {
     matches2.pop();
     reasons.add("maxChars");
   }
+  if (size(result()) <= maxChars) return result();
+  delete extras.hint;
   return size(result()) <= maxChars ? result() : tooSmall;
+}
+function rootLabels(index) {
+  const roots = index.roots;
+  if (!Array.isArray(roots)) return [];
+  return roots.filter((r) => typeof r === "string").map((r) => r.replace(/\\/g, "/").replace(/\/+$/, "").split("/").pop() || r);
+}
+function emptyTextHint(input2, pathFilter, index, pathFiles, scanned, reasons) {
+  const partial2 = index.partial ? " Index is partial (filesPending > 0); retry or check index_status." : "";
+  if (reasons.has("maxChars")) {
+    return "Matches were found but exceed maxChars; raise maxChars or omit context.";
+  }
+  if (pathFiles === 0 && pathFilter) {
+    const labels = rootLabels(index);
+    const multi = labels.length > 1 ? ` Multi-root relative paths apply to every root; target one root with <folder>/<subpath> (folders: ${labels.join(", ")}) or an absolute path.` : "";
+    return `paths matched 0 indexed files: each entry must be an existing directory/file prefix (not a glob or guessed folder), and ignored files are not listed.${multi} Retry without paths or locate real folders with search_file.${partial2}`;
+  }
+  if (pathFiles > 0 && scanned === 0 && input2.extensions?.length) {
+    return `paths matched ${pathFiles} files, but extensions matched none. Drop extensions or check file suffixes.`;
+  }
+  if (scanned === 0) {
+    return `Index lists no matching files to scan; check index.partial/filesPending or index_status.${partial2}`;
+  }
+  if (reasons.has("scanBudget")) {
+    return `Scanned ${scanned} files without a match before hitting the scan budget (coverage incomplete). Narrow with a known paths prefix or extensions, or use search_symbol for declarations.`;
+  }
+  const parts2 = [];
+  if (/^[\w$.]{2,80}$/.test(input2.query) && /[A-Za-z_]/.test(input2.query)) {
+    parts2.push("If looking for a code declaration or its callers, prefer search_symbol or find_references");
+  } else if (input2.query.trim().length > 12 || /\s/.test(input2.query.trim())) {
+    parts2.push("Try a shorter distinctive substring; for Markdown docs/headings use search_docs with keywords");
+  }
+  if (input2.caseSensitive) parts2.push("caseSensitive is on; retry with default case-insensitive matching");
+  if (pathFilter) parts2.push(`scanned ${scanned} files under paths; omit or widen paths to cover the whole workspace`);
+  if (!parts2.length) parts2.push("No literal match in scanned files; try a shorter fragment or check index.partial");
+  return parts2.slice(0, 2).join("; ") + "." + partial2;
 }
 
 // src/mcp/tools.ts
@@ -46235,6 +46500,7 @@ async function searchText(ctx, input2) {
     maxChars: bounded("maxChars", DEFAULT_CHARS, 512, 24e3),
     limit: bounded("limit", 30, 1, 200),
     context: bounded("context", 0, 0, 5),
+    pathFilter: prefixes.length > 0,
     adjusted: Object.keys(adjusted).length ? adjusted : void 0
   });
 }
@@ -46379,7 +46645,7 @@ function clamp(value, min, max) {
 }
 
 // src/mcp/main.ts
-var VERSION = true ? "0.10.0" : "0.1.0-dev";
+var VERSION = true ? "0.11.0" : "0.1.0-dev";
 async function main() {
   const args2 = process.argv.slice(2);
   if (args2[0] === "hook") {
@@ -46468,11 +46734,11 @@ async function serve() {
     "search_text",
     {
       title: "Search Project Text",
-      description: "Literal search of listed UTF-8 files including strings, config, SQL and UI files. Returns first hit per line with 1-based line/column. Up to 5000 files or 64 MiB. Check skipped, truncated and reasons. Narrow with paths or extensions.",
+      description: "Literal search of listed UTF-8 files including strings, config, SQL, UI labels and code text. Returns first hit per line with 1-based line/column. Up to 5000 files or 64 MiB. paths are existing file/directory prefixes (relative to each root), not globs. On empty matches, read hint and pathMiss and retry once with corrected/wider paths or search_symbol before falling back to shell grep.",
       annotations: readOnly,
       inputSchema: {
         query: external_exports.string().min(1).max(256).describe("Single-line literal, without regex syntax."),
-        paths: external_exports.array(external_exports.string().min(1)).max(100).optional().describe("File or directory prefixes. Relative paths apply to every root."),
+        paths: external_exports.array(external_exports.string().min(1)).max(100).optional().describe("File or directory prefixes. Relative paths apply to every root; <source folder>/<subpath> or an absolute path selects one multi-root source."),
         extensions: external_exports.array(external_exports.string().regex(/^\.?[\w-]+(?:\.[\w-]+)*$/)).max(64).optional().describe("File extensions, e.g. ['sql','vue','yml']."),
         caseSensitive: external_exports.boolean().optional().describe("Default false."),
         limit: external_exports.number().int().positive().optional().describe("Maximum matching lines, default 30, capped at 200."),

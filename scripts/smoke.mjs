@@ -550,6 +550,32 @@ try {
   });
   check(postWrapper.code === 0 && JSON.parse(postWrapper.out).hookSpecificOutput?.hookEventName === "PostToolUse", "sh wrapper advise-tool-post works");
 
+  // Standalone lightweight hook entry used by hooks.json for Bash tool calls.
+  const hookEntry = join(root, "plugins", "zcode-code-index", "hook.mjs");
+  const runBashHook = (id, command) => new Promise((done) => {
+    const p = spawn(process.execPath, [hookEntry, "pre-tool"], { env: hookEnv, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", (c) => (out += String(c)));
+    p.on("close", (code) => done({ out, code }));
+    p.stdin.end(`${JSON.stringify({ cwd: project, session_id: "smoke-bash-hook", tool_use_id: id, tool_name: "Bash", tool_input: { command } })}\n`);
+  });
+  const quietBash = await runBashHook("bash-0", "git status");
+  const shellGrep1 = await runBashHook("bash-1", "cd src && grep -rn alpha .");
+  const shellGrep2 = await runBashHook("bash-2", "grep -rn beta src");
+  check(
+    quietBash.code === 0 && quietBash.out.trim() === "" && shellGrep1.out.trim() === "" &&
+      JSON.parse(shellGrep2.out).hookSpecificOutput?.additionalContext?.includes("Shell grep"),
+    "hook.mjs reminds on consecutive broad shell greps and stays quiet on plain Bash",
+  );
+  await withServer(async (tool) => {
+    const pathMissResult = await tool("search_text", { query: "alpha", paths: ["no/such/directory"] });
+    check(
+      pathMissResult.pathMiss === true && pathMissResult.scanned === 0 && pathMissResult.truncated === false &&
+        typeof pathMissResult.hint === "string" && pathMissResult.hint.length > 0,
+      "search_text flags pathMiss with a recovery hint when paths match no files",
+    );
+  });
+
   const log = await readFile(join(dataDir, "logs", "index.log"), "utf8").catch(() => "");
   check(/indexing finished/.test(log), "log file written under ZCODE_PLUGIN_DATA/logs");
 
